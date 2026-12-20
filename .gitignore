@@ -1,0 +1,51 @@
+# Private data and local records
+work/
+test-home/
+test40/
+sessions/
+**/Results/
+config.json
+close-studio.request
+*.log
+
+# Training media and exported packages
+*.mp4
+*.mov
+*.avi
+*.mkv
+*.m4v
+*.webm
+*.jpg
+*.jpeg
+*.zip
+*.exe
+*.dll
+*.pyd
+outputs/
+payload.zip
+
+# Screenshots and temporary browser artifacts
+ui-shots*/
+tmp*/
+*.tmp
+
+# Bundled runtime and third-party binaries
+bundle/python.exe
+bundle/pythonw.exe
+bundle/python3*.dll
+bundle/vcruntime*.dll
+bundle/Lib/
+bundle/DLLs/
+bundle/tcl/
+bundle/assets/*.task
+bundle/references/
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Editors and OS files
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
