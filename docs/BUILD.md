@@ -35,9 +35,10 @@ bundle/python.exe -B -X utf8 tests/verify_insights.py
 bundle/python.exe -B -X utf8 tests/verify_cloud.py
 bundle/python.exe -B -X utf8 tests/verify_power_chain.py
 bundle/python.exe -B -X utf8 tests/verify_gpt_coach.py
+bundle/python.exe -B -X utf8 tests/verify_classification.py
 ```
 
-预期自检会打印版本 `0.8.0`、FFmpeg、OpenCV 与 Python 版本。洞察聚合、云端队列/步法/AI 教练接口、动力链时序/单条删除、GPT 分析包/JSON 导入/个人档案测试应全部通过。测试在临时目录中构造合成视频、姿态和占位模型，不需要个人视频或真实 AI 密钥。
+预期自检会打印版本 `0.8.1`、FFmpeg、OpenCV 与 Python 版本。洞察聚合、云端队列/步法/AI 教练接口、动力链时序/单条删除、GPT 分析包/JSON 导入/个人档案、动作分类与编辑重算测试应全部通过。测试在临时目录中构造合成视频、姿态和占位模型，不需要个人视频或真实 AI 密钥。
 
 ## 打包
 
@@ -51,10 +52,11 @@ bundle/python.exe -B -X utf8 build_release.py
 
 ```powershell
 New-Item -ItemType Directory -Force outputs | Out-Null
-& 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe' /nologo /codepage:65001 /platform:x64 /optimize+ /r:System.IO.Compression.dll /r:System.Windows.Forms.dll /resource:payload.zip,payload /out:outputs\TennisCoach-Setup-0.8.0-x64.exe Install.cs
+& 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe' /nologo /codepage:65001 /platform:x64 /optimize+ /r:System.IO.Compression.dll /r:System.Windows.Forms.dll /resource:payload.zip,payload /out:outputs\TennisCoach-Setup-0.8.1-x64.exe Install.cs
 ```
 
 `payload.zip`、`outputs/` 和运行时目录都被 `.gitignore` 排除。
+安装器从 v0.8.1 起使用覆盖升级流程：每次运行都解压到新的 `App-<版本>-<guid>` 目录，请求旧工作台退出，验证后更新快捷方式和卸载登记，并清理已退出的旧版本目录；配置、训练记录和个人档案不迁移、不覆盖。
 云端 Colab 笔记本位于 `notebooks/TennisCoach_Colab.ipynb`，不会打入安装包；本地工作台发送任务时会把 `runtime/` 复制到 Google Drive 同步目录。
 
 ## 手工验收

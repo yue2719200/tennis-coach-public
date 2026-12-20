@@ -33,7 +33,7 @@ missing = [str(path) for path in required if not path.is_file() or path.stat().s
 if missing:
     sys.exit("Missing runtime files: " + ", ".join(missing))
 if (
-    studio.APP_VERSION != "0.8.0"
+    studio.APP_VERSION != "0.8.1"
     or not callable(coaching.build_coaching)
     or not callable(coach_report.generate_session)
     or not callable(insights.build)

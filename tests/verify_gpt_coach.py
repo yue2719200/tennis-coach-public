@@ -1,4 +1,4 @@
-"""Focused checks for v0.8.0: GPT deep-coach pack, history/profile, review import and APIs."""
+"""Focused checks for the GPT deep-coach pack, history/profile, review import and APIs."""
 
 import json
 import os
@@ -79,7 +79,7 @@ def previous_session(records):
     folder = records / "20261218-prev0001"
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "session.json").write_text(json.dumps({
-        "version": "0.8.0",
+        "version": "0.8.1",
         "summary": {
             "id": folder.name,
             "training_date": "2026-12-18",
@@ -460,7 +460,7 @@ def test_api(temp_root, records, session_dir):
     try:
         for _ in range(100):
             try:
-                if call(base, "health")["version"] == "0.8.0":
+                if call(base, "health")["version"] == "0.8.1":
                     break
             except OSError:
                 time.sleep(0.15)

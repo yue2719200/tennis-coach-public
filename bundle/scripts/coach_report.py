@@ -49,6 +49,7 @@ def build_session_payload(session_dir, meta=None):
         "video_name": notes["video_name"],
         "stroke": notes["stroke"],
         "stroke_label": notes["stroke_label"],
+        "stroke_source": notes.get("stroke_source") or "auto",
         "scene": notes.get("scene") or "unspecified",
         "scene_label": notes.get("scene_label") or "未分类",
         "racket_hand": notes["racket_hand"],
@@ -285,6 +286,11 @@ def render_report_html(session_dir, payload):
           <p class="hint">{escape(power_chain.get('note') or '')}</p>
         </section>"""
     gpt_block = _render_gpt_review_html(_read_json(session_dir / "gpt_review.json"))
+    swing_labels = {
+        row.get("id"): row.get("label")
+        for row in notes.get("swings", [])
+        if isinstance(row, dict)
+    }
     swing_cards = []
     for swing in analysis.get("swings", []):
         strip = swing.get("strip") or f"strip_s{int(swing.get('id', 0)):02d}.jpg"
@@ -293,7 +299,7 @@ def render_report_html(session_dir, payload):
         pc_chip = f'<span>发力顺序 {escape(pc.get("order_label") or "")}</span>' if pc.get("available") else ""
         swing_cards.append(f"""
         <article class="swing-card">
-          <div class="swing-head"><h3>第 {swing.get('id')} 球 · {float(swing.get('time_s', 0)):.1f}s</h3><span>{escape(coaching.STROKE_LABELS.get(swing.get('guess'), swing.get('guess') or '待确认'))} · 姿态质量 {float(swing.get('pose_quality') or 0):.2f}</span></div>
+          <div class="swing-head"><h3>第 {swing.get('id')} 球 · {float(swing.get('time_s', 0)):.1f}s</h3><span>{escape(swing_labels.get(swing.get('id')) or coaching.STROKE_LABELS.get(swing.get('guess'), swing.get('guess') or '待确认'))} · 姿态质量 {float(swing.get('pose_quality') or 0):.2f}</span></div>
           <img src="{escape(strip)}" alt="第 {swing.get('id')} 球动作分解">
           <div class="mini-metrics"><span>肘角 {escape(str(m.get('elbow_angle_contact', '—')))}°</span><span>持拍侧膝角 {escape(str(m.get('knee_min_hitting_side', '—')))}°</span><span>髋肩分离 {escape(str(m.get('hip_shoulder_separation_max', '—')))}°</span><span>击球伸展 {escape(str(m.get('contact_side_reach', '—')))}</span>{pc_chip}</div>
         </article>""")

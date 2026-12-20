@@ -9,7 +9,7 @@ using System.Windows.Forms;
 using Microsoft.Win32;
 
 class Installer {
-    const string AppVersion = "0.8.0";
+    const string AppVersion = "0.8.1";
 
     static void Shortcut(string folder, string name, string target, string args, string cwd) {
         dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell"));
@@ -56,24 +56,35 @@ class Installer {
             key.SetValue("NoRepair", 1, RegistryValueKind.DWord);
         }
     }
+    static void RequestClose(string home) {
+        string request = Path.Combine(home, "close-studio.request");
+        try {
+            File.WriteAllText(request, "upgrade", new UTF8Encoding(false));
+            System.Threading.Thread.Sleep(1500);
+        } catch {
+        } finally {
+            try { File.Delete(request); } catch { }
+        }
+    }
     static void CleanupOldVersions(string home, string current) {
         string currentFull = Path.GetFullPath(current).TrimEnd(Path.DirectorySeparatorChar);
         foreach (string folder in Directory.GetDirectories(home, "App-*")) {
             string full = Path.GetFullPath(folder).TrimEnd(Path.DirectorySeparatorChar);
             if (full.Equals(currentFull, StringComparison.OrdinalIgnoreCase)) continue;
-            if (!System.Text.RegularExpressions.Regex.IsMatch(Path.GetFileName(full), @"^App-0\.[12]\.\d+-[a-f0-9]{32}$")) continue;
+            if (!Regex.IsMatch(Path.GetFileName(full), @"^App-\d+\.\d+\.\d+-[a-f0-9]{32}$", RegexOptions.IgnoreCase)) continue;
             if (!File.Exists(Path.Combine(full,"installed.ok")) || !File.Exists(Path.Combine(full,"scripts","analyze_video.py"))) continue;
             // Only remove files shipped in the old installation when the runtime is idle.
-            if (File.Exists(Path.Combine(home, "config.json"))) continue;
             if ((File.GetAttributes(full) & FileAttributes.ReparsePoint) != 0) continue;
             try {
-                using (File.Open(Path.Combine(full,"python.exe"), FileMode.Open, FileAccess.ReadWrite, FileShare.None)) {}
-                string windowed = Path.Combine(full,"pythonw.exe");
-                if (File.Exists(windowed)) {
-                    using (File.Open(windowed, FileMode.Open, FileAccess.ReadWrite, FileShare.None)) {}
+                foreach (string exe in new string[] { "python.exe", "pythonw.exe" }) {
+                    string path = Path.Combine(full, exe);
+                    if (File.Exists(path)) {
+                        using (File.Open(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None)) {}
+                    }
                 }
                 Directory.Delete(full, true);
-            } catch (IOException) { Console.WriteLine("旧版占用中，留待卸载时清理。"); }
+                Console.WriteLine("已清理旧版目录：" + Path.GetFileName(full));
+            } catch (IOException) { Console.WriteLine("旧版占用中，留待下次升级清理。"); }
               catch (UnauthorizedAccessException) { Console.WriteLine("旧版目录受保护。"); }
         }
     }
@@ -104,31 +115,26 @@ class Installer {
             string desktop = test ? home : Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
             Directory.CreateDirectory(home);
             string results = RecordsDir(home);
-            string app = Array.Find(Directory.GetDirectories(home, "App-" + AppVersion + "-*"),
-                folder => File.Exists(Path.Combine(folder, "installed.ok")));
-            if (app == null) {
-                Console.WriteLine("正在安装网球训练复盘 " + AppVersion + "，请稍候…");
-                app = Directory.CreateDirectory(Path.Combine(home, "App-" + AppVersion + "-" + Guid.NewGuid().ToString("N"))).FullName;
-                using (Stream stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("payload"))
-                using (var zip = new ZipArchive(stream, ZipArchiveMode.Read)) {
-                    int done = 0;
-                    foreach (var entry in zip.Entries) {
-                        string file = Path.GetFullPath(Path.Combine(app,entry.FullName));
-                        if (!file.StartsWith(app + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
-                            throw new InvalidDataException();
-                        Directory.CreateDirectory(Path.GetDirectoryName(file));
-                        using (var input = entry.Open())
-                        using (var output = new FileStream(file, FileMode.CreateNew, FileAccess.Write))
-                            input.CopyTo(output);
-                        if (++done % 1000 == 0) Console.WriteLine("{0} / {1}",done,zip.Entries.Count);
-                    }
+            if (!test) RequestClose(home);
+            Console.WriteLine("正在安装或覆盖升级网球训练复盘 " + AppVersion + "，请稍候…");
+            string app = Directory.CreateDirectory(Path.Combine(home, "App-" + AppVersion + "-" + Guid.NewGuid().ToString("N"))).FullName;
+            using (Stream stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("payload"))
+            using (var zip = new ZipArchive(stream, ZipArchiveMode.Read)) {
+                int done = 0;
+                foreach (var entry in zip.Entries) {
+                    string file = Path.GetFullPath(Path.Combine(app,entry.FullName));
+                    if (!file.StartsWith(app + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+                        throw new InvalidDataException();
+                    Directory.CreateDirectory(Path.GetDirectoryName(file));
+                    using (var input = entry.Open())
+                    using (var output = new FileStream(file, FileMode.CreateNew, FileAccess.Write))
+                        input.CopyTo(output);
+                    if (++done % 1000 == 0) Console.WriteLine("{0} / {1}",done,zip.Entries.Count);
                 }
-                Console.WriteLine("正在验证模型、视频解码、浏览器工作台和选片窗口…");
-                Check(app);
-                File.WriteAllText(Path.Combine(app, "installed.ok"), AppVersion);
-            } else {
-                Check(app);
             }
+            Console.WriteLine("正在验证模型、视频解码、浏览器工作台和选片窗口…");
+            Check(app);
+            File.WriteAllText(Path.Combine(app, "installed.ok"), AppVersion);
             Shortcut(desktop,"网球训练复盘 · 家用版",Path.Combine(app,"pythonw.exe"),"-B -X utf8 scripts\\studio.py",app);
             Shortcut(desktop,"网球复盘记录",results,"",home);
             Shortcut(desktop,"卸载网球教练",Path.Combine(app,"pythonw.exe"),"-B -X utf8 scripts\\uninstall_dialog.py",app);
@@ -136,8 +142,10 @@ class Installer {
             CleanupOldVersions(home, app);
             Console.WriteLine("安装完成 " + app);
             if (!test) {
-                MessageBox.Show("已通过环境自检，现在会打开浏览器工作台。\n\n以后双击桌面「网球训练复盘 · 家用版」即可启动，不会弹出黑色命令行窗口。\n在「设置」里可以把训练记录改到其他磁盘，也可以直接点击「卸载应用」。\n桌面「卸载网球教练」和 Windows“已安装的应用”也提供卸载入口，可选择保留或彻底删除训练记录。\n\n" + results,"网球训练复盘 · 安装完成");
+                MessageBox.Show("已完成安装或覆盖升级，现在会打开浏览器工作台。\n\n配置、训练记录和个人档案会保留，无需先卸载旧版。\n以后收到新版安装包时，直接双击运行即可覆盖升级。\n如果旧版正在分析视频，不会被强行结束；等待完成后再刷新新版页面即可。\n\n以后双击桌面「网球训练复盘 · 家用版」即可启动，不会弹出黑色命令行窗口。\n在「设置」里可以把训练记录改到其他磁盘，也可以直接点击「卸载应用」。\n\n" + results,"网球训练复盘 · 安装完成");
                 LaunchStudio(app);
+                System.Threading.Thread.Sleep(1200);
+                CleanupOldVersions(home, app);
             }
             return 0;
         } catch (Exception ex) {

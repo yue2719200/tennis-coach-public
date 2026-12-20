@@ -34,7 +34,7 @@ import gpt_coach
 HERE = Path(__file__).resolve().parent
 APP_DIR = HERE.parent
 UI_DIR = APP_DIR / "ui"
-APP_VERSION = "0.8.0"
+APP_VERSION = "0.8.1"
 VIDEO_SUFFIXES = (".mp4", ".mov", ".avi", ".mkv", ".m4v", ".webm")
 DATA_HOME = Path(os.environ.get("TENNIS_COACH_HOME") or (Path(os.environ.get("LOCALAPPDATA") or str(Path.home())) / "TennisCoach"))
 CONFIG_PATH = DATA_HOME / "config.json"
@@ -614,6 +614,8 @@ def _launch_job(session_id, session_dir, options):
         cmd += ["--start", str(options["start"])]
     if options.get("end", 0) > 0:
         cmd += ["--end", str(options["end"])]
+    if options.get("stroke_hint") in {"forehand", "backhand", "serve", "random"}:
+        cmd += ["--stroke-hint", options["stroke_hint"]]
     log_path = session_dir / "analysis.log"
     log_handle = open(log_path, "w", encoding="utf-8")
     env = dict(os.environ, PYTHONIOENCODING="utf-8")
@@ -1204,6 +1206,7 @@ def main():
     try:
         request = DATA_HOME / "close-studio.request"
         server.timeout = .25
+        closing_requested = False
         while True:
             server.handle_request()
             try:
@@ -1211,12 +1214,13 @@ def main():
             except FileNotFoundError:
                 closing = False
             if closing:
-                if WRITE_LOCK.acquire(blocking=False):
-                    with JOBS_LOCK:
-                        busy = media_busy() or any(job["status"] == "running" for job in JOBS.values())
-                    WRITE_LOCK.release()
-                    if not busy:
-                        break
+                closing_requested = True
+            if closing_requested and WRITE_LOCK.acquire(blocking=False):
+                with JOBS_LOCK:
+                    busy = media_busy() or any(job["status"] == "running" for job in JOBS.values())
+                WRITE_LOCK.release()
+                if not busy:
+                    break
     except KeyboardInterrupt:
         pass
     finally:

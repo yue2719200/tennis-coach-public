@@ -9,7 +9,7 @@ import zipfile
 ROOT = Path(__file__).resolve().parent
 BUNDLE = ROOT / "bundle"
 PAYLOAD = ROOT / "payload.zip"
-OUTPUT = ROOT.parent / "outputs" / "TennisCoach-Setup-0.8.0-x64.exe"
+OUTPUT = ROOT.parent / "outputs" / "TennisCoach-Setup-0.8.1-x64.exe"
 VIDEO_SUFFIXES = {".mp4", ".mov", ".avi", ".mkv", ".m4v", ".webm"}
 WINDOWS_USER_PATH = re.compile(rb"[a-z]:\\users\\[^\\\r\n]+", re.IGNORECASE)
 REQUIRED = [

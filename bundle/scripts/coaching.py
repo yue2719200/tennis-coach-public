@@ -10,7 +10,7 @@ from datetime import datetime
 import math
 from statistics import median
 
-VERSION = "0.8.0"
+VERSION = "0.8.1"
 
 STROKE_LABELS = {
     "random": "随机混合",
@@ -96,6 +96,175 @@ ISSUE_LIBRARY = {
 }
 
 
+STROKE_ISSUE_OVERRIDES = {
+    "backhand": {
+        "stance": {
+            "title": "反手击球前屈膝蓄力偏少",
+            "why": "反手需要腿部先下沉再蹬转，膝盖较直时容易只靠手臂横向挥拍。",
+            "drill": "降低球速，每球先做分腿垫步并屈膝下沉，再蹬转带动双手或单手持拍向前挥出。",
+            "cue": "先下沉，再蹬转。",
+            "severity": "medium",
+        },
+        "rotation": {
+            "title": "反手转肩引拍不足",
+            "why": "反手引拍需要肩线充分转开、球拍离开身体，转肩不足时挥拍空间会被压缩。",
+            "drill": "徒手做反手转肩引拍：双肩先转开，球拍离开身体后再向前挥出；每球保持胸口在触球后再转向球网。",
+            "cue": "先转肩，把拍带走。",
+            "severity": "high",
+        },
+        "contact": {
+            "title": "反手击球点离身体偏近",
+            "why": "反手击球点被来球挤在身体旁边时，手臂无法向前伸展，容易被动挡球。",
+            "drill": "让发球机或陪练把球送到身体前侧一臂距离，在反手击球区放标志物，练习在标志物前方击球。",
+            "cue": "向前迎着球打。",
+            "severity": "high",
+        },
+        "finish": {
+            "title": "反手随挥收拍偏低或失衡",
+            "why": "反手随挥没有自然收向持拍侧肩上方，或击球时躯干倾斜较大时，动作完整性和平衡会受影响。",
+            "drill": "降低球速，每球反手击出后保持随挥姿势 1 秒再回位；让拍头自然收向持拍侧肩上方。",
+            "cue": "挥完整，站稳一秒。",
+            "severity": "medium",
+        },
+        "head": {
+            "title": "反手击球前后头部移动较大",
+            "why": "反手击球时如果提前抬头看落点，头肩晃动会影响对来球和击球点的判断。",
+            "drill": "慢速定点反手，触球瞬间保持视线留在击球区，击球后再抬头看落点。",
+            "cue": "先盯击球区，再看落点。",
+            "severity": "low",
+        },
+        "rhythm": {
+            "title": "反手引拍准备时间偏紧",
+            "why": "反手引拍需要更早转肩，引拍到触球时间过短时会来不及把球拍送出去。",
+            "drill": "调慢发球机频率，来球落地前完成转肩和引拍，先保持从容挥拍。",
+            "cue": "球落地前，转肩准备好。",
+            "severity": "low",
+        },
+    },
+    "serve": {
+        "stance": {
+            "title": "发球蹬地蓄力偏少",
+            "why": "发球需要膝关节先下沉再向上蹬伸，膝盖过直时抛球和击球高度容易只靠手臂补足。",
+            "drill": "先做分腿垫步和屈膝蹬伸分解，每球抛球前先下沉、蹬起后向上挥拍；降低频率练习。",
+            "cue": "先屈膝，再向上蹬。",
+            "severity": "medium",
+        },
+        "rotation": {
+            "title": "发球转体与肩髋分离不足",
+            "why": "发球蓄力需要肩髋充分转开并在击球前依次转回，转体不足时手臂容易过早发力。",
+            "drill": "徒手练习发球引拍：持拍手和抛球手配合转体，先让肩髋转开，再向上挥拍。",
+            "cue": "先转体，再向上挥。",
+            "severity": "high",
+        },
+        "contact": {
+            "title": "发球击球点偏低或伸展不足",
+            "why": "发球触球时持拍手没有充分向上伸展，会压缩击球高度和挥拍空间。",
+            "drill": "先做原地抛球击球，把球抛在身体前上方，练习在手臂充分伸展的位置击球；每球保持肘部向上送。",
+            "cue": "向上送肘，在高点击球。",
+            "severity": "high",
+        },
+        "finish": {
+            "title": "发球随挥与落地平衡不足",
+            "why": "发球随挥不自然或击球后躯干失衡时，身体能量传递和落地控制会受影响。",
+            "drill": "降低频率，每球发完后保持随挥 1 秒再落地回位，注意重心落在前脚并保持躯干稳定。",
+            "cue": "发完整，稳住落地。",
+            "severity": "medium",
+        },
+        "head": {
+            "title": "发球抛球与抬头时机不稳定",
+            "why": "抛球阶段头部移动过大，或触球前就低头看落点，会影响抛球稳定和击球点判断。",
+            "drill": "做抛球定格练习：抛球后保持头部和视线稳定 1 秒，再挥拍击球。",
+            "cue": "抛稳再挥，先盯球。",
+            "severity": "low",
+        },
+        "rhythm": {
+            "title": "发球节奏衔接偏紧",
+            "why": "发球从引拍到击球时间过短，可能是抛球和挥拍衔接仓促。",
+            "drill": "先做慢速抛球—引拍—击球分解，保持固定节奏，再逐步加速。",
+            "cue": "抛球、引拍、向上挥。",
+            "severity": "low",
+        },
+    },
+    "random": {
+        "stance": {
+            "title": "混合训练中击球前蓄力不足",
+            "why": "不同动作交替时更容易只顾赶球而忽略下肢下沉，先确认每球类型再保持统一准备姿势。",
+            "drill": "先分动作慢速定点练习，每球先分腿垫步并屈膝下沉，再完成对应挥拍。",
+            "cue": "先准备，再挥拍。",
+            "severity": "medium",
+        },
+        "rotation": {
+            "title": "混合训练中转体引拍不足",
+            "why": "动作类型切换时如果没有先转肩引拍，容易用手臂临时找球。",
+            "drill": "先把正手、反手、发球分开做徒手转体引拍，再混合练习，每球先转肩再挥出。",
+            "cue": "先转体，再出手。",
+            "severity": "high",
+        },
+        "contact": {
+            "title": "混合训练中击球空间不足",
+            "why": "动作切换时脚步调整稍慢，击球点容易贴近身体。",
+            "drill": "用慢速多球或发球机交替送球，先在身体前侧留出挥拍空间，再完成击球。",
+            "cue": "给手臂留出空间。",
+            "severity": "high",
+        },
+        "finish": {
+            "title": "混合训练中随挥与平衡不足",
+            "why": "不同动作交替时容易击完就赶下一球，随挥和回位不完整。",
+            "drill": "每球击出后保持随挥 1 秒并回到准备位置，再处理下一球。",
+            "cue": "挥完整，稳一下。",
+            "severity": "medium",
+        },
+        "head": {
+            "title": "混合训练中头部移动较大",
+            "why": "动作切换时视线和头部晃动会让击球点判断更不稳定。",
+            "drill": "慢速交替练习正反手，触球瞬间保持视线留在击球区，击球后再抬头。",
+            "cue": "先看球，再看落点。",
+            "severity": "low",
+        },
+        "rhythm": {
+            "title": "混合训练中引拍准备偏紧",
+            "why": "动作交替时引拍和向前挥拍衔接仓促，准备时间不足。",
+            "drill": "先把混合球速降下来，来球落地前完成对应动作的引拍，再逐步加速。",
+            "cue": "球落地前，拍已准备好。",
+            "severity": "low",
+        },
+    },
+}
+
+STROKE_DIMENSION_LABELS = {
+    "backhand": {"rotation": "转肩引拍"},
+    "serve": {
+        "stance": "蹬地蓄力",
+        "rotation": "转体与肩髋分离",
+        "contact": "向上击球伸展",
+        "finish": "随挥与落地平衡",
+        "head": "头部与抛球稳定",
+        "rhythm": "发球节奏",
+    },
+}
+
+POWER_CHAIN_COACHING = {
+    "backhand": {
+        "title": "反手转髋转肩启动偏晚，可能由手臂抢发力",
+        "why": "反手动作里肩、肘或持拍手峰值早于髋部时，挥拍可能主要靠上肢横向加速，下肢和躯干没有先把力量送出来。",
+        "drill": "先做反手分解：分腿垫步 → 屈膝蹬起 → 转髋带肩 → 肩带肘手挥出；再降低球速练习。",
+        "cue": "先转髋肩，再送拍。",
+    },
+    "serve": {
+        "title": "发球上肢峰值偏早，蹬地转体启动不足",
+        "why": "发球时肩、肘或持拍手速度峰值早于髋部旋转，常见于下肢没有先蹬起、转体没有先启动，只能靠手臂向上补速度。",
+        "drill": "先做发球分解：屈膝蹬地 → 转髋转肩 → 肘部向上 → 持拍手加速；每次抛球前先完成下沉蓄力。",
+        "cue": "先蹬起转体，再向上挥。",
+    },
+    "random": {
+        "title": "混合训练中出现上肢先于髋肩发力的迹象",
+        "why": "动作切换时容易赶时间，髋肩启动不充分时手臂会先加速。",
+        "drill": "先按正手、反手、发球分别做分解练习，再混合练习，每球都让髋肩先启动。",
+        "cue": "先髋肩，后手臂。",
+    },
+}
+
+
 def _finite(value):
     try:
         return value is not None and math.isfinite(float(value))
@@ -115,8 +284,9 @@ def _fmt(value, digits=1):
     return "—" if value is None else f"{value:.{digits}f}"
 
 
-def _dimension(key, status, value, unit, evidence, target, note="", confidence="medium"):
+def _dimension(key, status, value, unit, evidence, target, note="", confidence="medium", stroke="forehand"):
     label, meaning = DIMENSION_META[key]
+    label = STROKE_DIMENSION_LABELS.get(_stroke_family(stroke), {}).get(key, label)
     return {
         "key": key,
         "label": label,
@@ -135,26 +305,74 @@ def _stroke_label(stroke):
     return STROKE_LABELS.get(stroke, stroke or "待确认")
 
 
+def _stroke_family(stroke):
+    """Map detailed auto guesses onto the four coaching rule families."""
+    value = str(stroke or "")
+    if value.startswith("backhand"):
+        return "backhand"
+    if value.startswith("serve"):
+        return "serve"
+    if value == "forehand":
+        return "forehand"
+    if value == "random":
+        return "random"
+    return "unknown"
+
+
 def _scene(value):
     return value if value in SCENES else "unspecified"
 
 
 def _pick_stroke(analysis, meta, valid, swings):
     hint = (meta or {}).get("stroke_hint") or "auto"
-    if hint in STROKE_HINTS:
-        return hint
-    guesses = [s.get("guess") for s in valid if s.get("guess") not in (None, "unknown", "soft_touch")]
-    if not guesses:
-        guesses = [s.get("guess") for s in swings if s.get("guess") not in (None, "unknown")]
-    if not guesses:
-        return "unknown"
-    return Counter(guesses).most_common(1)[0][0]
+    if hint in {"forehand", "backhand", "serve", "random"}:
+        return hint, "user"
+    trusted = []
+    for swing in valid:
+        guess = swing.get("guess")
+        if guess in (None, "unknown", "soft_touch"):
+            continue
+        if swing.get("guess_confidence") == "low":
+            continue
+        family = _stroke_family(guess)
+        if family in {"forehand", "backhand", "serve"}:
+            trusted.append(family)
+    if not trusted:
+        return "unknown", "auto"
+    counts = Counter(trusted)
+    guess, count = counts.most_common(1)[0]
+    if count >= 2 or len(trusted) == 1:
+        return guess, "auto"
+    return "unknown", "auto"
 
 
 def _swing_label(swing, hint):
-    if hint != "random" and hint in STROKE_HINTS:
+    if hint in {"forehand", "backhand", "serve"}:
         return STROKE_LABELS[hint]
-    return _stroke_label(swing.get("guess"))
+    guess = swing.get("guess")
+    if guess in (None, "unknown") or swing.get("guess_confidence") == "low":
+        return STROKE_LABELS["unknown"]
+    return _stroke_label(guess)
+
+
+def _issue_template(stroke, key):
+    template = dict(ISSUE_LIBRARY[key])
+    family = _stroke_family(stroke)
+    override_stroke = "random" if family in {"random", "unknown"} else family
+    template.update(STROKE_ISSUE_OVERRIDES.get(override_stroke, {}).get(key, {}))
+    return template
+
+
+def _power_chain_template(stroke):
+    family = _stroke_family(stroke)
+    if family == "forehand":
+        return {
+            "title": "上肢峰值偏早，可能抢在髋肩之前发力",
+            "why": "肩、肘或持拍手速度峰值早于髋部旋转峰值时，挥拍可能更多依靠上肢主动加速，下肢蹬伸和转体的力量没有充分先传到躯干。",
+            "drill": "先做徒手分解：分腿垫步 → 屈膝蹬起 → 转髋带肩 → 肩带肘手挥出；再降低发球机球速，每球刻意让髋肩先启动、手臂最后加速。",
+            "cue": "髋肩先起，手臂后到。",
+        }
+    return dict(POWER_CHAIN_COACHING.get(family, POWER_CHAIN_COACHING["random"]))
 
 
 def _summarize_power_chain(valid):
@@ -292,8 +510,9 @@ def build_coaching(analysis, meta=None):
     valid = [s for s in swings if s.get("metrics") and float(s.get("pose_quality") or 0) >= 0.65]
     metrics = [s["metrics"] for s in valid]
     detection = float(analysis.get("pose_detection_rate") or 0)
-    stroke = _pick_stroke(analysis, meta, valid, swings)
+    stroke, stroke_source = _pick_stroke(analysis, meta, valid, swings)
     stroke_label = _stroke_label(stroke)
+    stroke_family = _stroke_family(stroke)
     detailed_count = len(swings)
     total = int(analysis.get("swings_detected") or detailed_count)
     valid_count = len(valid)
@@ -319,6 +538,7 @@ def build_coaching(analysis, meta=None):
             f"击球前持拍侧最小膝角约 {_fmt(knee, 0)}°（另一侧约 {_fmt(knee_other, 0)}°）",
             "先主动屈膝下沉，再蹬伸击球" if stance_watch else "保持当前的屈膝蓄力",
             "角度越大表示膝关节越直；单机位估算仅适合同机位趋势对比。",
+            stroke=stroke,
         ))
 
         rotation_watch = ((separation is not None and separation < 15)
@@ -328,14 +548,39 @@ def build_coaching(analysis, meta=None):
             f"髋肩最大分离约 {_fmt(separation, 0)}°，肩线转动范围约 {_fmt(shoulder, 0)}°",
             "引拍时让肩转得比髋更多，击球时再顺次转回" if rotation_watch else "保持转肩带动引拍",
             "单机位对旋转角度较敏感，需结合视频确认。",
+            stroke=stroke,
         ))
 
-        contact_watch = reach is not None and reach < 0.55
+        if stroke_family == "serve":
+            contact_watch = contact_height is not None and contact_height < 1.25
+            contact_value = contact_height
+            contact_unit = "相对肩高"
+            contact_evidence = (
+                f"发球击球时持拍手相对肩高约 {_fmt(contact_height, 2)}（肩=1），"
+                f"持拍手侧向伸展约 {_fmt(reach, 2)}"
+            )
+            contact_target = (
+                "把球抛在身体前上方，在手臂充分伸展的高点击球"
+                if contact_watch else "保持向上伸展的高点击球"
+            )
+            contact_note = "发球高度按肩高归一化；单机位估算受机位和抛球位置影响，需结合画面确认。"
+        else:
+            reach_threshold = 0.50 if stroke_family == "backhand" else 0.55
+            contact_watch = reach is not None and reach < reach_threshold
+            contact_value = reach
+            contact_unit = "身体比例"
+            contact_evidence = (
+                f"击球时持拍手相对身体侧向伸展约 {_fmt(reach, 2)}，"
+                f"击球高度约 {_fmt(contact_height, 2)}（髋=0、肩=1）"
+            )
+            contact_target = (
+                "把击球点放到身体前侧，给手臂留出一臂空间"
+                if contact_watch else "保持击球点与身体之间的空间"
+            )
+            contact_note = "伸展值越大表示击球点离身体越远；低球不等同于错误。"
         dimensions.append(_dimension(
-            "contact", "watch" if contact_watch else "good", reach, "身体比例",
-            f"击球时持拍手相对身体侧向伸展约 {_fmt(reach, 2)}，击球高度约 {_fmt(contact_height, 2)}（髋=0、肩=1）",
-            "把击球点放到身体前侧，给手臂留出一臂空间" if contact_watch else "保持击球点与身体之间的空间",
-            "伸展值越大表示击球点离身体越远；低球不等同于错误。",
+            "contact", "watch" if contact_watch else "good", contact_value, contact_unit,
+            contact_evidence, contact_target, contact_note, stroke=stroke,
         ))
 
         finish_watch = ((finish is not None and finish < 0) or (lean is not None and lean > 18))
@@ -344,6 +589,7 @@ def build_coaching(analysis, meta=None):
             f"随挥拍头最高点相对肩高约 {_fmt(finish, 2)}，击球时躯干倾角约 {_fmt(lean, 0)}°",
             "随挥后让拍头自然收高，保持身体平衡" if finish_watch else "保持完整随挥和平衡",
             "随挥高度为相对估算，不用于判断击球质量或球速。",
+            stroke=stroke,
         ))
 
         head_watch = head is not None and head > 0.25
@@ -351,6 +597,7 @@ def build_coaching(analysis, meta=None):
             "head", "watch" if head_watch else "good", head, "躯干长度",
             f"击球前后头部移动约 {_fmt(head, 2)} 个躯干长度",
             "击球瞬间保持头部稳定，击球后再抬头看落点" if head_watch else "保持击球时的头部稳定",
+            stroke=stroke,
         ))
 
         rhythm_watch = rhythm is not None and rhythm < 0.16
@@ -360,21 +607,29 @@ def build_coaching(analysis, meta=None):
             "来球落地前完成转肩准备，给引拍留出时间" if rhythm_watch else "保持当前引拍节奏",
             "腕速与声音只用于估计触球时刻，这一项可信度较低。",
             confidence="low",
+            stroke=stroke,
         ))
     else:
         for key in DIMENSION_META:
             dimensions.append(_dimension(
                 key, "unknown", None, "", "没有足够的有效姿态样本", "先保证人物全身清晰入镜，再重新录制",
                 "缺少可计算的指标，未做推断。", confidence="low",
+                stroke=stroke,
             ))
 
     def ids_for(key, predicate):
         return [s["id"] for s in valid if predicate(s.get("metrics") or {})]
 
+    reach_threshold = 0.50 if stroke_family == "backhand" else 0.55
     related = {
         "stance": ids_for("stance", lambda m: _finite(m.get("knee_min_hitting_side")) and (float(m["knee_min_hitting_side"]) > 150 or float(m["knee_min_hitting_side"]) < 95)),
         "rotation": ids_for("rotation", lambda m: ((_finite(m.get("hip_shoulder_separation_max")) and float(m["hip_shoulder_separation_max"]) < 15) or (_finite(m.get("shoulder_rotation_range")) and float(m["shoulder_rotation_range"]) < 30))),
-        "contact": ids_for("contact", lambda m: _finite(m.get("contact_side_reach")) and float(m["contact_side_reach"]) < 0.55),
+        "contact": ids_for(
+            "contact",
+            (lambda m: _finite(m.get("contact_height")) and float(m["contact_height"]) < 1.25)
+            if stroke_family == "serve"
+            else (lambda m: _finite(m.get("contact_side_reach")) and float(m["contact_side_reach"]) < reach_threshold),
+        ),
         "finish": ids_for("finish", lambda m: ((_finite(m.get("finish_height")) and float(m["finish_height"]) < 0) or (_finite(m.get("trunk_lean_deg")) and float(m["trunk_lean_deg"]) > 18))),
         "head": ids_for("head", lambda m: _finite(m.get("head_movement")) and float(m["head_movement"]) > 0.25),
         "rhythm": ids_for("rhythm", lambda m: _finite(m.get("backswing_to_contact_s")) and float(m["backswing_to_contact_s"]) < 0.16),
@@ -393,7 +648,7 @@ def build_coaching(analysis, meta=None):
         for dim in dimensions:
             if dim["status"] != "watch" and not (dim["key"] == "rhythm" and dim["status"] == "info"):
                 continue
-            template = ISSUE_LIBRARY[dim["key"]]
+            template = _issue_template(stroke, dim["key"])
             issues.append({
                 "id": dim["key"],
                 "title": template["title"],
@@ -407,14 +662,15 @@ def build_coaching(analysis, meta=None):
                 "confidence": dim["confidence"],
             })
         if power_chain.get("status") == "watch":
+            pc_template = _power_chain_template(stroke)
             issues.append({
                 "id": "power_chain",
-                "title": "上肢峰值偏早，可能抢在髋肩之前发力",
+                "title": pc_template["title"],
                 "severity": "medium",
                 "evidence": power_chain["evidence"],
-                "why": "肩、肘或持拍手速度峰值早于髋部旋转峰值时，挥拍可能更多依靠上肢主动加速，下肢蹬伸和转体的力量没有充分先传到躯干。",
-                "drill": "先做徒手分解：分腿垫步 → 屈膝蹬起 → 转髋带肩 → 肩带肘手挥出；再降低发球机球速，每球刻意让髋肩先启动、手臂最后加速。",
-                "cue": "髋肩先起，手臂后到。",
+                "why": pc_template["why"],
+                "drill": pc_template["drill"],
+                "cue": pc_template["cue"],
                 "target": "下次复测看膝、髋、肩、肘、手的峰值时刻是否依次向触球靠近。",
                 "swings": related.get("power_chain", [])[:5],
                 "confidence": power_chain["confidence"],
@@ -461,7 +717,11 @@ def build_coaching(analysis, meta=None):
     if valid_count:
         good_labels = [d["label"] for d in dimensions if d["status"] == "good"][:2]
         issue_titles = [i["title"] for i in issues[:2]]
-        summary = f"本次识别 {total} 个候选挥拍，{detailed_count} 个完成精细分析，其中 {valid_count} 个有效样本，扫描姿态检出率 {detection:.0%}。"
+        summary = (
+            f"本次按「{stroke_label}」规则分析：识别 {total} 个候选挥拍，"
+            f"{detailed_count} 个完成精细分析，其中 {valid_count} 个有效样本，"
+            f"扫描姿态检出率 {detection:.0%}。"
+        )
         if good_labels:
             summary += "表现较稳：" + "、".join(good_labels) + "。"
         if issue_titles:
@@ -470,8 +730,16 @@ def build_coaching(analysis, meta=None):
             summary += "未触发明显风险规则，建议保持动作并继续积累同机位样本。"
         if power_chain.get("available") and power_chain.get("status") == "watch":
             summary += "动力链时序提示：" + power_chain["headline"]
+        if stroke == "unknown":
+            summary += "自动分类置信度不足，建议手动选择正手、反手、发球或随机混合后保存重算。"
+        elif stroke == "random":
+            summary += "随机混合不会强行把整场归为某一动作，逐球分类请结合画面复核。"
     else:
-        summary = f"本次识别 {total} 个候选挥拍，{detailed_count} 个完成精细分析，但没有获得可靠的动作测量（扫描姿态检出率 {detection:.0%}）。请先调整拍摄距离、光线或框选范围，再重新分析。"
+        summary = (
+            f"本次按「{stroke_label}」规则分析：识别 {total} 个候选挥拍，"
+            f"{detailed_count} 个完成精细分析，但没有获得可靠的动作测量"
+            f"（扫描姿态检出率 {detection:.0%}）。请先调整拍摄距离、光线或框选范围，再重新分析。"
+        )
 
     training_plan = []
     for issue in issues[:2]:
@@ -483,14 +751,18 @@ def build_coaching(analysis, meta=None):
     if valid_count:
         training_plan.append({
             "title": "同机位复测",
-            "detail": "下次保持相同机位、相同击球类型，录制 8–10 球。先看动作是否更稳定，再比较本次重点指标的变化。",
+            "detail": (
+                "下次保持相同机位、相同击球类型，录制 8–10 球。"
+                + ("混合训练建议先固定动作顺序，便于逐球复核。" if stroke_family == "random" else "")
+                + "先看动作是否更稳定，再比较本次重点指标的变化。"
+            ),
             "dose": "训练结束前复测一组，作为下一次基线。",
         })
     else:
         training_plan.append({
             "title": "先拍一段可用素材",
             "detail": "使用 1080P 60fps，人物全身入镜；单人侧后方 45° 或持拍侧正侧面优先。远景、多人场景在导入页框选活动范围。",
-            "dose": "定点正手 8–10 球，先验证识别效果。",
+            "dose": f"定点{stroke_label} 8–10 球，先验证识别效果。",
         })
 
     video_name = (meta.get("video_name") or (analysis.get("video") or {}).get("file") or "训练视频")
@@ -506,7 +778,7 @@ def build_coaching(analysis, meta=None):
         f"日期：{created_at[:10]}",
         f"训练日期：{meta.get('training_date') or str(meta.get('created_at',''))[:10]}",
         f"训练场景：{scene_label}",
-        f"击球类型：{stroke_label}（自动判断或用户指定，需结合画面复核）",
+        f"击球类型：{stroke_label}（{'用户指定' if stroke_source == 'user' else '自动识别'}，需结合画面复核）",
         f"持拍手：{hand_label}",
         f"视频时长：{duration or '未知'} 秒；识别候选挥拍 {total} 个，完成精细分析 {detailed_count} 个，其中有效样本 {valid_count} 个，姿态检出率 {detection:.0%}",
         f"规则初筛分：{score if score is not None else '未评分'} / 100（仅作同一机位趋势参考）",
@@ -543,6 +815,11 @@ def build_coaching(analysis, meta=None):
             "time_s": swing.get("time_s"),
             "label": _swing_label(swing, meta.get("stroke_hint") or "auto"),
             "guess": swing.get("guess"),
+            "stroke_source": "user" if (meta.get("stroke_hint") or "auto") in {"forehand", "backhand", "serve"} else "auto",
+            "stroke_confidence": (
+                "user" if (meta.get("stroke_hint") or "auto") in {"forehand", "backhand", "serve"}
+                else (swing.get("guess_confidence") or "unknown")
+            ),
             "pose_quality": swing.get("pose_quality"),
             "contact_frame": swing.get("contact_frame"),
             "elbow_angle_contact": m.get("elbow_angle_contact"),
@@ -564,6 +841,7 @@ def build_coaching(analysis, meta=None):
         "created_at": created_at,
         "stroke": stroke,
         "stroke_label": stroke_label,
+        "stroke_source": stroke_source,
         "scene": scene,
         "scene_label": scene_label,
         "racket_hand": hand,

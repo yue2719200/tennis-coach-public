@@ -29,7 +29,7 @@
           <span class="privacy-dot"></span>
           <div><b>隐私优先</b><small>视频与报告只保存在这台电脑</small></div>
         </div>
-        <div class="sidebar-meta">v0.8.0 · 本地测量 + GPT 深度教练</div>
+        <div class="sidebar-meta">v0.8.1 · 本地测量 + GPT 深度教练</div>
       </div>
     </aside>
 
@@ -306,7 +306,7 @@
             <p class="muted small" id="storageRecoveryNote">重装不会复制或恢复任何训练记录。当前生效路径以「当前生效」为准；在历史记录里删除的训练会写入本地删除记录，之后勾选迁移旧目录也不会自动复制回来。</p>
           </div>
           <div class="panel about-panel">
-            <span class="kicker">ABOUT THIS BUILD</span><h2>Tennis Coach AI v0.8.0</h2>
+            <span class="kicker">ABOUT THIS BUILD</span><h2>Tennis Coach AI v0.8.1</h2>
             <p class="muted">专为个人训练录像设计的本地动作复盘工具。默认本地离线，可按需把单次视频发送到你自己的云端 GPU 队列。</p>
             <div class="about-list"><div><b>实时追踪</b><span>分析时显示最新骨骼帧、肘角、膝角、躯干倾角</span></div><div><b>动力链时序</b><span>观察膝、髋、肩、肘、手的峰值先后，提示疑似上肢抢发力</span></div><div><b>GPT 深度教练</b><span>自动挑球剪辑原速/慢动作分析包，导入 GPT 复盘并沉淀长期技术档案</span></div><div><b>训练洞察</b><span>评分趋势、六维动作状态、训练构成与落点热区</span></div><div><b>AI 复盘包</b><span>一键导出指标、关键帧和文字摘要，便于进一步分析</span></div><div><b>隐私模式</b><span>所有视频与报告都保存在你配置的本地目录</span></div></div>
             <div class="about-note">单机位离线分析。球路实验室可扫描疑似落点，标定球场并确认出球和落地后估算水平均速。动力链时序为姿态代理指标，不能测量肌肉用力或真实动力链效率，动作角度与球路都需结合画面复核。</div>
@@ -335,7 +335,7 @@
       <section class="view" id="view-detail">
         <div class="detail-top"><button class="text-btn" id="detailBackBtn" type="button">← 返回训练记录</button><div class="detail-actions"><button class="ghost-btn" id="openReportBtn" type="button">打开 HTML 报告</button><button class="ghost-btn" id="copyBriefBtn" type="button">复制 AI 摘要</button><button class="ghost-btn" id="openSessionFolderBtn" type="button">打开记录文件夹</button><button class="danger-btn" id="deleteSessionBtn" type="button">删除记录</button></div></div>
         <div class="detail-heading"><div><span class="kicker" id="detailKicker">SESSION REVIEW</span><h2 id="detailTitle">—</h2><p class="muted" id="detailSub">—</p><div class="badges" id="detailBadges"></div></div></div>
-        <div class="archive-tools panel"><label>训练日期 <input type="date" id="editDate"></label><label>训练场景 <select id="editScene"><option value="ball_machine">发球机</option><option value="court">网球场</option><option value="unspecified">未分类</option></select></label><label>动作分类 <select id="editStroke"></select></label><button class="primary-btn" id="saveEdit">保存分类</button></div>
+        <div class="archive-tools panel"><label>训练日期 <input type="date" id="editDate"></label><label>训练场景 <select id="editScene"><option value="ball_machine">发球机</option><option value="court">网球场</option><option value="unspecified">未分类</option></select></label><label>动作分类 <select id="editStroke"></select></label><button class="primary-btn" id="saveEdit">保存并重算建议</button></div>
         <div class="detail-hero">
           <div class="panel summary-panel"><div class="section-head"><h3>核心结论</h3><span class="pill" id="detailConfidence">—</span></div><p id="detailSummary" class="summary-text">—</p><div class="summary-strengths" id="detailStrengths"></div></div>
           <div class="panel score-panel"><div class="score-ring" id="detailScoreRing"><div><b id="detailScore">—</b><small>/ 100</small></div></div><div><h3>动作初筛分</h3><p class="muted" id="detailScoreNote">—</p><span class="muted small" id="detailCoverage">—</span></div></div>

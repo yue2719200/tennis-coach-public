@@ -268,7 +268,7 @@ def test_delete_api(temp_root):
     try:
         for _ in range(80):
             try:
-                if call(base, "health")["version"] == "0.8.0":
+                if call(base, "health")["version"] == "0.8.1":
                     break
             except OSError:
                 time.sleep(0.15)

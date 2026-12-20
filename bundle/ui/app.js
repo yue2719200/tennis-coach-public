@@ -800,7 +800,11 @@ function updateBatchHint() {
   const hint = $("#batchHint");
   if (!batch || !hint) return;
   const missing = batch.items.filter((item) => !item.scene).length;
-  hint.textContent = `共 ${batch.items.length} 个视频 · ` + (missing ? `还有 ${missing} 个未选择训练场景` : "场景标签已全部填写") + " · 分析按顺序逐条在本机执行";
+  const auto = batch.items.filter((item) => item.stroke === "auto").length;
+  hint.textContent = `共 ${batch.items.length} 个视频 · `
+    + (missing ? `还有 ${missing} 个未选择训练场景` : "场景标签已全部填写")
+    + (auto ? ` · ${auto} 个动作仍为自动识别` : " · 动作分类已确认")
+    + " · 分析按顺序逐条在本机执行";
   const button = $("#startBatchBtn");
   if (button && !batch.running) button.textContent = `开始分析全部 ${batch.items.length} 个视频 →`;
 }
@@ -1424,11 +1428,13 @@ function renderDetail() {
   $("#editScene").value = data.meta?.scene || s.scene || "unspecified";
   const sceneKey = SCENE_LABELS[s.scene] ? s.scene : (SCENE_LABELS[c.scene] ? c.scene : "unspecified");
   const sceneText = s.scene_label || c.scene_label || SCENE_LABELS[sceneKey];
+  const strokeSource = (c.stroke_source || s.stroke_source) === "user" ? "用户分类" : "自动识别";
   $("#detailTitle").textContent = c.video_name || s.video_name || "训练视频";
-  $("#detailSub").textContent = `${s.training_date} · ${sceneText} · ${c.stroke_label || s.stroke_label || "待确认"} · ${c.racket_hand_label || s.racket_hand_label || "自动判断"}持拍`;
+  $("#detailSub").textContent = `${s.training_date} · ${sceneText} · ${c.stroke_label || s.stroke_label || "待确认"}（${strokeSource}） · ${c.racket_hand_label || s.racket_hand_label || "自动判断"}持拍`;
   $("#detailBadges").innerHTML = [
     sceneText,
     c.stroke_label || s.stroke_label || "待确认",
+    strokeSource,
     `${c.total_swings ?? s.total_swings ?? 0} 个候选挥拍`,
     `${c.detailed_swings ?? s.detailed_swings ?? 0} 个精细分析`,
     `${c.valid_swings ?? s.valid_swings ?? 0} 个有效样本`,
@@ -2700,7 +2706,7 @@ document.addEventListener("DOMContentLoaded", () => {
       await loadSessions();
       $("#resetFilter").click();
       if (state.view==="detail" && state.currentSessionId===id) await openDetail(id);
-      toast("已更新训练日期、分类和报告。");
+      toast("已更新训练日期、分类，并按新动作重算建议、训练计划和报告。");
     } catch(error) { toast(error.message,"error"); }
     finally { $("#saveEdit").disabled = false; }
   };

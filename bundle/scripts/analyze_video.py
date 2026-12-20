@@ -795,16 +795,25 @@ def swing_metrics(frames, fps, hand, contact_f=None):
         and float(np.median([np.linalg.norm(Wd[k, 15] - Wd[k, 16]) for k in near])) < 0.32)
     contact_h = float((mhip[1] - p[D["wr"], 1]) / max(mhip[1] - msh[1], 1.0))  # 0 = hip, 1 = shoulder
     peak = float(np.max(sp[np.abs(t) <= 0.15]))
+    side_average = 0.5 * (side_val + float(side_proj[c]))
     if peak < 5.0:
-        guess = "soft_touch"          # ball pick-up, feed, block - usually not worth rating
+        guess, guess_confidence = "soft_touch", "high"          # ball pick-up, feed, block
+        guess_reason = "持拍手峰值速度较低，更像轻触或非完整挥拍。"
     elif contact_h > 1.25:
-        guess = "serve_or_overhead"   # hand well above the shoulder at contact
+        guess, guess_confidence = "serve_or_overhead", "high"   # hand well above shoulder
+        guess_reason = "触球时持拍手明显高于肩部，优先按发球或高压判断。"
     elif both_hands:
-        guess = "backhand_two_handed"
-    elif 0.5 * (side_val + float(side_proj[c])) < 0.45:
-        guess = "backhand"            # hand stays in front of / across the body
+        guess, guess_confidence = "backhand_two_handed", "medium"
+        guess_reason = "触球附近双手距离较近，按双手反手候选处理。"
+    elif side_average < 0.15 and float(side_proj[c]) < 0.40:
+        guess, guess_confidence = "backhand", "medium"
+        guess_reason = "引拍与触球时持拍手相对身体更靠内侧，按单手反手候选处理。"
+    elif side_val > 0.20 and float(side_proj[c]) >= 0.40:
+        guess, guess_confidence = "forehand", "medium"
+        guess_reason = "引拍与触球时持拍手持续位于持拍侧，按正手候选处理。"
     else:
-        guess = "forehand"
+        guess, guess_confidence = "unknown", "low"
+        guess_reason = "机位侧向、遮挡或手臂轨迹不够明确，自动分类置信度不足。"
 
     m = {
         "elbow_angle_contact": r1(elbow(c)),
@@ -828,11 +837,13 @@ def swing_metrics(frames, fps, hand, contact_f=None):
     vis = float(np.mean(P[:, [11, 12, 13, 14, 15, 16, 23, 24, 25, 26, 27, 28], 2]))
     power_chain = compute_power_chain(fs, t, Wd, P, sp, hand, vis)
     return {"idx": idx, "phases": phases, "metrics": m, "power_chain": power_chain,
-            "guess": guess, "pose_quality": round(vis, 2), "sound_ok": sound_ok,
+            "guess": guess, "guess_confidence": guess_confidence,
+            "guess_reason": guess_reason,
+            "pose_quality": round(vis, 2), "sound_ok": sound_ok,
             "contact_frame": int(fs[c])}
 
 
-def write_swing(out, sid, job, info, fps, hand, strip_h):
+def write_swing(out, sid, job, info, fps, hand, strip_h, stroke_hint="auto"):
     """Save cached frames + landmarks + filmstrip for one swing. Returns json-able dict."""
     d = os.path.join(out, "swings", "s%02d" % sid)
     os.makedirs(d, exist_ok=True)
@@ -851,14 +862,25 @@ def write_swing(out, sid, job, info, fps, hand, strip_h):
     if info:
         ph = {k: frames[info["idx"][v]]["f"] for k, v in info["phases"].items()}
         rec["contact_from_sound"] = bool(info["sound_ok"])
-        rec.update({"phases": ph, "metrics": info["metrics"], "guess": info["guess"],
+        guess = info["guess"]
+        guess_source = "auto"
+        guess_confidence = info.get("guess_confidence") or "unknown"
+        if stroke_hint in {"forehand", "backhand", "serve"}:
+            guess = stroke_hint
+            guess_source = "user"
+            guess_confidence = "user"
+        rec.update({"phases": ph, "metrics": info["metrics"], "guess": guess,
+                    "guess_source": guess_source, "guess_confidence": guess_confidence,
+                    "auto_guess": info["guess"], "auto_guess_confidence": info.get("guess_confidence"),
+                    "guess_reason": info.get("guess_reason"),
                     "pose_quality": info["pose_quality"], "contact_frame": info["contact_frame"],
                     "power_chain": info.get("power_chain")})
         picks = [(k, ph[k]) for k in order]
     else:
         n = len(frames)
         picks = [(order[j], frames[min(n - 1, int(n * q))]["f"]) for j, q in enumerate((0.0, 0.3, 0.48, 0.55, 0.65, 0.95))]
-        rec.update({"phases": dict(picks), "metrics": None, "guess": "unknown", "pose_quality": 0,
+        rec.update({"phases": dict(picks), "metrics": None, "guess": "unknown",
+                    "guess_source": "auto", "guess_confidence": "low", "pose_quality": 0,
                     "power_chain": None})
     with open(os.path.join(d, "landmarks.json"), "w") as f:
         json.dump({"frame_size": [w, h], "landmark_names": LM, "frames": lm_out}, f)
@@ -954,6 +976,8 @@ def main():
     ap.add_argument("video")
     ap.add_argument("--out", required=True)
     ap.add_argument("--hand", default="auto", choices=["auto", "right", "left"], help="racket hand")
+    ap.add_argument("--stroke-hint", default="auto", choices=["auto", "forehand", "backhand", "serve", "random"],
+                    help="user-selected training stroke label")
     ap.add_argument("--max-swings", type=int, default=24, help="swings analysed in detail")
     ap.add_argument("--scan-fps", type=float, default=15.0)
     ap.add_argument("--crop-size", type=int, default=640, help="long side of cached player crops")
@@ -1051,7 +1075,8 @@ def main():
             continue
         cf = swings[sid]["f"] if swings[sid].get("sound") else None
         info = swing_metrics(job["frames"], fps, hand, cf) if backend.kind else None
-        rec, cimg = write_swing(args.out, sid, job, info, fps, hand, args.strip_height)
+        rec, cimg = write_swing(args.out, sid, job, info, fps, hand, args.strip_height,
+                                stroke_hint=args.stroke_hint)
         swings_out.append(rec)
         thumbs.append((sid, rec["time_s"], rec["guess"], cimg))
     overview(args.out, thumbs)

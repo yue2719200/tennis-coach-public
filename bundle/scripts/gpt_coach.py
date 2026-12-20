@@ -214,7 +214,9 @@ def _swing_catalog(analysis, coaching_payload):
             "id": swing_id,
             "time_s": float(raw.get("time_s") or info.get("time_s") or 0),
             "guess": raw.get("guess") or info.get("guess") or "unknown",
-            "label": coaching.STROKE_LABELS.get(raw.get("guess") or info.get("guess") or "unknown", "待确认"),
+            "label": info.get("label") or coaching.STROKE_LABELS.get(
+                raw.get("guess") or info.get("guess") or "unknown", "待确认"
+            ),
             "pose_quality": round(quality, 2),
             "contact_frame": raw.get("contact_frame", info.get("contact_frame")),
             "metrics": metrics,
