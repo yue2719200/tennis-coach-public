@@ -1,7 +1,7 @@
 """Build privacy-safe training insights from already stored local records."""
 from collections import Counter
 from math import isfinite
-from statistics import pstdev
+from statistics import stdev
 
 
 DIRECTIONS = ("return", "feed")
@@ -74,16 +74,39 @@ def _valid_swing_rows(coaching):
     return valid
 
 
-def _consistency(rows):
+def _group_consistency(rows):
     scores = []
     for key, tolerance in CONSISTENCY_METRICS:
         values = [value for row in rows if (value := _number(row.get(key))) is not None]
         if len(values) < 3:
             continue
-        scores.append(max(0.0, 100.0 - 100.0 * pstdev(values) / tolerance))
+        scores.append(max(0.0, 100.0 - 100.0 * stdev(values) / tolerance))
     if not scores:
         return None
-    return {"score": round(_average(scores)), "sample_swings": len(rows), "metrics": len(scores)}
+    return _average(scores), len(scores)
+
+
+def _consistency(rows):
+    """Compute intra-stroke consistency (unbiased stdev) so mixed sessions don't mix strokes."""
+    grouped = {}
+    for row in rows:
+        grouped.setdefault(_swing_tone(row), []).append(row)
+    weighted_sum = 0.0
+    weight_total = 0
+    max_metrics = 0
+    for group_rows in grouped.values():
+        if len(group_rows) < 3:
+            continue
+        item = _group_consistency(group_rows)
+        if item is None:
+            continue
+        group_score, metric_count = item
+        weighted_sum += group_score * len(group_rows)
+        weight_total += len(group_rows)
+        max_metrics = max(max_metrics, metric_count)
+    if weight_total <= 0:
+        return None
+    return {"score": round(weighted_sum / weight_total), "sample_swings": weight_total, "metrics": max_metrics}
 
 
 def _swing_counts_for(summary, coaching):
@@ -102,8 +125,10 @@ def _swing_counts_for(summary, coaching):
 def _shot_summary(rows):
     result = {}
     for kind in DIRECTIONS:
-        group = sorted((row for row in rows if isinstance(row, dict) and row.get("kind") == kind),
-                       key=lambda row: _number(row.get("t1")) or 0)
+        group = sorted(
+            (row for row in rows if isinstance(row, dict) and row.get("kind") == kind),
+            key=lambda row: row.get("_order") or ("", "", "", _number(row.get("t1")) or 0.0),
+        )
         speeds = [value for row in group if (value := _number(row.get("speed"))) is not None]
         zones = [0] * len(ZONES)
         outside = 0
@@ -179,7 +204,17 @@ def build(records):
         total_valid += valid
         total_detailed += detailed
         total_duration += max(0.0, _number(summary.get("duration_s")) or 0)
-        all_shots.extend(item["shots"])
+        for shot in item["shots"]:
+            if isinstance(shot, dict):
+                all_shots.append({
+                    **shot,
+                    "_order": (
+                        day,
+                        str(summary.get("created_at") or ""),
+                        str(summary.get("id") or ""),
+                        _number(shot.get("t1")) or 0.0,
+                    ),
+                })
         score = _number(summary.get("score"))
         tone = _stroke_tone(summary)
         label = str(summary.get("stroke_label") or "待确认")
@@ -209,6 +244,7 @@ def build(records):
                 "stroke": tone,
                 "stroke_label": label,
                 "valid_swings": valid,
+                "low_sample": valid < 3,
                 "pose_detection_rate": _number(summary.get("pose_detection_rate")),
             }
             scored.append(point)
@@ -278,7 +314,7 @@ def build(records):
         latest.update({
             "total_swings": latest_summary.get("total_swings"),
             "detailed_swings": latest_summary.get("detailed_swings"),
-            "valid_rate": round(100 * latest_valid / latest_detailed) if latest_detailed else None,
+            "valid_rate": min(100, round(100 * latest_valid / latest_detailed)) if latest_detailed else None,
             "stroke_counts": last_counts,
             "consistency": last_consistency,
             "shots": _shot_summary(clean[-1]["shots"]),
@@ -301,7 +337,7 @@ def build(records):
             "confirmed_hit_rate": round(100 * total_hits / total_confirmed) if total_confirmed else None,
             "confirmed_in_court": total_in_court,
             "confirmed_in_court_rate": round(100 * total_in_court / total_confirmed) if total_confirmed else None,
-            "valid_rate": round(100 * total_valid / total_detailed) if total_detailed else None,
+            "valid_rate": min(100, round(100 * total_valid / total_detailed)) if total_detailed else None,
             "stroke_counts": stroke_counts,
             "consistency": {
                 "score": round(consistency_sum / consistency_weight),

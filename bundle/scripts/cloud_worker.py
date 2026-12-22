@@ -8,6 +8,8 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tempfile
+import threading
 import time
 import uuid
 import zipfile
@@ -93,10 +95,36 @@ def recover_stale(cloud_root, stale_seconds=1800):
     return recovered
 
 
+def _video_sync_ready(folder, job):
+    """Return True if the queued job video is completely synced (or has no integrity metadata)."""
+    video_name = job.get("video_file")
+    if not isinstance(video_name, str) or Path(video_name).name != video_name:
+        # Let process_job reject traversal/malformed metadata cleanly into failed/.
+        return True
+    expected_size = job.get("video_size")
+    expected_sha = job.get("video_sha256")
+    if not expected_size and not expected_sha:
+        return True
+    video_path = folder / video_name
+    if not video_path.is_file():
+        return False
+    try:
+        if expected_size and video_path.stat().st_size != int(expected_size):
+            return False
+        if expected_sha and cloud_queue._sha256(video_path) != str(expected_sha):
+            return False
+    except OSError:
+        return False
+    return True
+
+
 def claim_next(cloud_root):
     cloud_root = cloud_queue.ensure_layout(cloud_root)
     for folder in sorted((cloud_root / "inbox").iterdir()):
         if not folder.is_dir() or folder.name.startswith(".") or not (folder / "job.json").is_file():
+            continue
+        job = _read_json(folder / "job.json")
+        if isinstance(job, dict) and not _video_sync_ready(folder, job):
             continue
         working = cloud_root / "working" / folder.name
         if working.exists():
@@ -109,14 +137,18 @@ def claim_next(cloud_root):
     return None
 
 
-def _run_pose(job, workdir, video_path):
+def _run_pose(job, workdir, video_path, status_dir=None):
     options = job.get("options") or {}
     command = [
         sys.executable, "-B", "-X", "utf8", str(HERE / "analyze_video.py"),
         str(video_path), "--out", str(workdir), "--live-dir", str(workdir),
         "--hand", options.get("hand") or "auto",
         "--max-swings", str(options.get("max_swings") or 24),
+        "--delegate", "auto",
     ]
+    stroke_hint = options.get("stroke_hint") or job.get("stroke_hint")
+    if stroke_hint in {"forehand", "backhand", "serve", "random"}:
+        command += ["--stroke-hint", stroke_hint]
     if isinstance(options.get("roi"), list) and len(options["roi"]) == 4:
         command += ["--roi", ",".join(f"{float(value):.6f}" for value in options["roi"])]
     if float(options.get("start") or 0) > 0:
@@ -124,11 +156,30 @@ def _run_pose(job, workdir, video_path):
     if float(options.get("end") or 0) > 0:
         command += ["--end", str(options["end"])]
     log_path = Path(workdir) / "analysis.log"
-    with open(log_path, "w", encoding="utf-8") as log:
-        completed = subprocess.run(
-            command, cwd=str(BUNDLE_DIR), stdout=log, stderr=subprocess.STDOUT,
-            env=dict(os.environ, PYTHONIOENCODING="utf-8"), timeout=3600, check=False,
-        )
+    stop_heartbeat = threading.Event()
+    job_id = job.get("job_id") or Path(workdir).name
+
+    def _heartbeat():
+        while not stop_heartbeat.wait(20.0):
+            if status_dir is None:
+                continue
+            live = _read_json(Path(workdir) / "live.json", {}) or {}
+            prog = float(live.get("progress") or 0.08)
+            _status(status_dir, "pose", max(0.08, min(0.75, prog)), job_id=job_id)
+
+    hb_thread = threading.Thread(target=_heartbeat, daemon=True) if status_dir is not None else None
+    if hb_thread:
+        hb_thread.start()
+    try:
+        with open(log_path, "w", encoding="utf-8") as log:
+            completed = subprocess.run(
+                command, cwd=str(BUNDLE_DIR), stdout=log, stderr=subprocess.STDOUT,
+                env=dict(os.environ, PYTHONIOENCODING="utf-8"), timeout=3600, check=False,
+            )
+    finally:
+        stop_heartbeat.set()
+        if hb_thread:
+            hb_thread.join(timeout=2.0)
     if completed.returncode != 0:
         tail = ""
         try:
@@ -181,8 +232,12 @@ def _write_result(cloud_root, job_id, workdir, result):
         archive = staging / "result.zip"
         with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=3) as bundle:
             for path, relative in _result_files(workdir):
-                bundle.write(path, relative.as_posix())
-        _write_json(staging / "result.json", result)
+                ctype = zipfile.ZIP_STORED if path.suffix.lower() in (".jpg", ".jpeg", ".png") else zipfile.ZIP_DEFLATED
+                bundle.write(path, relative.as_posix(), compress_type=ctype)
+        result_out = dict(result)
+        result_out["zip_size"] = archive.stat().st_size
+        result_out["zip_sha256"] = cloud_queue._sha256(archive)
+        _write_json(staging / "result.json", result_out)
         if (outbox / job_id).exists():
             shutil.rmtree(outbox / job_id, ignore_errors=True)
         _move_dir(staging, outbox / job_id)
@@ -192,63 +247,74 @@ def _write_result(cloud_root, job_id, workdir, result):
 
 
 def process_job(workdir, cloud_root, runner=None, ai_base="", ai_key="", ai_model="", keep_workdir=False):
-    workdir = Path(workdir)
-    job = _read_json(workdir / "job.json")
+    queue_workdir = Path(workdir)
+    job = _read_json(queue_workdir / "job.json")
     if not isinstance(job, dict):
         raise ValueError("任务缺少有效的 job.json。")
-    job_id = job.get("job_id") or workdir.name
+    job_id = job.get("job_id") or queue_workdir.name
     video_name = job.get("video_file")
     if not isinstance(video_name, str) or Path(video_name).name != video_name:
         raise ValueError("云端任务的视频文件名无效。")
     if Path(video_name).suffix.lower() not in cloud_queue.VIDEO_SUFFIXES:
         raise ValueError("云端任务的视频格式不受支持。")
-    video_path = (workdir / video_name).resolve()
-    if video_path.parent != workdir.resolve() or not video_path.is_file():
+    source_video = (queue_workdir / video_name).resolve()
+    if source_video.parent != queue_workdir.resolve() or not source_video.is_file():
         raise ValueError("云端任务缺少视频文件。")
-    runner = runner or _run_pose
-    _status(workdir, "pose", 0.08, job_id=job_id)
-    runner(job, workdir, video_path)
-    if not (workdir / "analysis.json").is_file():
-        raise RuntimeError("姿态分析未生成 analysis.json。")
-    _status(workdir, "report", 0.76, job_id=job_id)
-    meta = _session_meta(job, video_path)
-    _write_json(workdir / "session_meta.json", meta)
-    coach_report.generate_session(workdir, meta)
+    # Run analysis in a fast local temp directory named after job_id so session.json id matches cleanly.
+    local_root = Path(tempfile.mkdtemp(prefix="tc-work-"))
+    local_dir = local_root / job_id
+    local_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        local_video = local_dir / video_name
+        shutil.copy2(source_video, local_video)
+        _status(queue_workdir, "pose", 0.08, job_id=job_id)
+        if runner is None:
+            _run_pose(job, local_dir, local_video, status_dir=queue_workdir)
+        else:
+            runner(job, local_dir, local_video)
+        if not (local_dir / "analysis.json").is_file():
+            raise RuntimeError("姿态分析未生成 analysis.json。")
+        _status(queue_workdir, "report", 0.76, job_id=job_id)
+        meta = _session_meta(job, local_video)
+        _write_json(local_dir / "session_meta.json", meta)
+        coach_report.generate_session(local_dir, meta)
 
-    _status(workdir, "footwork", 0.84, job_id=job_id)
-    corners = job.get("court_corners")
-    if isinstance(corners, list) and len(corners) == 4:
-        tracking = _read_json(workdir / "tracking.json", {}) or {}
-        analysis = _read_json(workdir / "analysis.json", {}) or {}
-        try:
-            foot = footwork.analyze_tracking(tracking, corners, analysis.get("swings") or [])
-            foot["court_corners"] = corners
-        except ValueError as exc:
-            foot = {"version": 1, "available": False, "reason": str(exc)}
-    else:
-        foot = {"version": 1, "available": False, "reason": "发送任务时尚未标定球场四角，无法计算跑动指标。"}
-    _write_json(workdir / "footwork.json", foot)
+        _status(queue_workdir, "footwork", 0.84, job_id=job_id)
+        corners = job.get("court_corners")
+        if isinstance(corners, list) and len(corners) == 4:
+            tracking = _read_json(local_dir / "tracking.json", {}) or {}
+            analysis = _read_json(local_dir / "analysis.json", {}) or {}
+            try:
+                foot = footwork.analyze_tracking(tracking, corners, analysis.get("swings") or [])
+                foot["court_corners"] = corners
+            except ValueError as exc:
+                foot = {"version": 1, "available": False, "reason": str(exc)}
+        else:
+            foot = {"version": 1, "available": False, "reason": "发送任务时尚未标定球场四角，无法计算跑动指标。"}
+        _write_json(local_dir / "footwork.json", foot)
 
-    _status(workdir, "ai_coach", 0.9, job_id=job_id)
-    ai = cloud_coach.generate(workdir, ai_base, ai_key, ai_model)
-    _write_json(workdir / "cloud_coach.json", ai)
-    result = {
-        "version": 1,
-        "protocol": cloud_queue.PROTOCOL_VERSION,
-        "job_id": job_id,
-        "session_id": job.get("session_id") or job_id,
-        "status": "done",
-        "completed_at": _now(),
-        "worker": {"python": sys.version.split()[0], "platform": sys.platform},
-        "footwork": bool(foot.get("available")),
-        "ai_coach": bool(ai.get("available")),
-        "ai_error": None if ai.get("available") else ai.get("reason"),
-    }
-    _write_json(workdir / "cloud_result.json", result)
-    _status(workdir, "packaging", 0.96, job_id=job_id)
-    _write_result(cloud_root, job_id, workdir, result)
+        _status(queue_workdir, "ai_coach", 0.9, job_id=job_id)
+        ai = cloud_coach.generate(local_dir, ai_base, ai_key, ai_model)
+        _write_json(local_dir / "cloud_coach.json", ai)
+        result = {
+            "version": 1,
+            "protocol": cloud_queue.PROTOCOL_VERSION,
+            "job_id": job_id,
+            "session_id": job.get("session_id") or job_id,
+            "status": "done",
+            "completed_at": _now(),
+            "worker": {"python": sys.version.split()[0], "platform": sys.platform},
+            "footwork": bool(foot.get("available")),
+            "ai_coach": bool(ai.get("available")),
+            "ai_error": None if ai.get("available") else ai.get("reason"),
+        }
+        _write_json(local_dir / "cloud_result.json", result)
+        _status(queue_workdir, "packaging", 0.96, job_id=job_id)
+        _write_result(cloud_root, job_id, local_dir, result)
+    finally:
+        shutil.rmtree(local_root, ignore_errors=True)
     if not keep_workdir:
-        shutil.rmtree(workdir, ignore_errors=True)
+        shutil.rmtree(queue_workdir, ignore_errors=True)
     return result
 
 

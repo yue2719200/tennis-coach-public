@@ -5,6 +5,7 @@ from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import logging
+from logging.handlers import RotatingFileHandler
 import mimetypes
 import os
 from pathlib import Path
@@ -21,12 +22,14 @@ import webbrowser
 
 import cv2
 
+import app_version
 import coach_report
 import image_files
 import court
 import playback
 import ball_scan
 import coaching
+import footwork
 import insights
 import cloud_queue
 import gpt_coach
@@ -34,7 +37,7 @@ import gpt_coach
 HERE = Path(__file__).resolve().parent
 APP_DIR = HERE.parent
 UI_DIR = APP_DIR / "ui"
-APP_VERSION = "0.8.1"
+APP_VERSION = app_version.APP_VERSION
 VIDEO_SUFFIXES = (".mp4", ".mov", ".avi", ".mkv", ".m4v", ".webm")
 DATA_HOME = Path(os.environ.get("TENNIS_COACH_HOME") or (Path(os.environ.get("LOCALAPPDATA") or str(Path.home())) / "TennisCoach"))
 CONFIG_PATH = DATA_HOME / "config.json"
@@ -46,9 +49,31 @@ LOG = logging.getLogger("tennis_coach")
 
 CONFIG_LOCK = threading.RLock()
 JOBS_LOCK = threading.RLock()
+SESSION_LOCKS_GUARD = threading.Lock()
+SESSION_LOCKS = {}
+ACTIVE_WRITES_LOCK = threading.Lock()
+ACTIVE_WRITES = 0
+SESSION_CACHE_LOCK = threading.RLock()
+SESSION_CACHE = {}
 JOBS = {}
 DRAFTS = {}
-WRITE_LOCK = threading.RLock()
+
+
+def _session_lock(session_id):
+    with SESSION_LOCKS_GUARD:
+        lock = SESSION_LOCKS.get(session_id)
+        if lock is None:
+            lock = threading.RLock()
+            SESSION_LOCKS[session_id] = lock
+        return lock
+
+
+def _invalidate_session_cache(session_dir=None):
+    with SESSION_CACHE_LOCK:
+        if session_dir is None:
+            SESSION_CACHE.clear()
+        else:
+            SESSION_CACHE.pop(str(Path(session_dir).resolve()), None)
 
 
 def training_date(value):
@@ -69,7 +94,9 @@ def archive_info(row, folder):
     if row.get("scene") not in coaching.SCENE_LABELS:
         row["scene"] = "unspecified"
         row["scene_label"] = coaching.SCENE_LABELS["unspecified"]
-    row["thumbnail"] = (folder / "strip_s01.jpg").is_file()
+    first_strip = next((p.name for p in sorted(folder.glob("strip_s*.jpg"))), None)
+    row["thumbnail"] = bool(first_strip)
+    row["thumbnail_file"] = first_strip
     return row
 
 
@@ -272,14 +299,16 @@ def _copy_old_records(old, new):
     return copied
 
 
-def _pick_folder_dialog():
+def _pick_folder_dialog(title=""):
     output = DATA_HOME / f"picker-{uuid.uuid4().hex}.txt"
     picker = Path(sys.executable).with_name("pythonw.exe")
     if not picker.exists():
         picker = Path(sys.executable)
+    cmd = [str(picker), "-B", "-X", "utf8", str(HERE / "pick_folder.py"), str(output)]
+    if title:
+        cmd.append(str(title))
     try:
-        subprocess.run([str(picker), "-B", "-X", "utf8", str(HERE / "pick_folder.py"), str(output)],
-                       creationflags=CREATE_NO_WINDOW, timeout=300, check=False)
+        subprocess.run(cmd, creationflags=CREATE_NO_WINDOW, timeout=300, check=False)
         return output.read_text(encoding="utf-8").strip() if output.is_file() else ""
     finally:
         try:
@@ -288,40 +317,129 @@ def _pick_folder_dialog():
             pass
 
 
+def _compute_local_footwork(session_dir):
+    """Run fast local footwork projection whenever corners and tracking.json are present."""
+    session_dir = Path(session_dir)
+    if not (session_dir / "tracking.json").is_file():
+        return None
+    if not footwork.load_corners(session_dir):
+        return None
+    result = footwork.analyze_session(session_dir)
+    _atomic_json(session_dir / "footwork.json", result)
+    return result
+
+
+def _cleanup_stale_inbox(max_age_seconds=86400):
+    """Remove abandoned upload drafts older than max_age_seconds on startup."""
+    try:
+        inbox = _records_dir() / ".inbox"
+        if not inbox.is_dir() or inbox.is_symlink() or inbox.is_junction():
+            return
+        now = time.time()
+        for child in inbox.iterdir():
+            try:
+                if child.is_symlink() or child.is_junction():
+                    continue
+                age = now - child.stat().st_mtime
+                if age < max_age_seconds:
+                    continue
+                if child.is_dir():
+                    shutil.rmtree(child, ignore_errors=True)
+                elif child.is_file() and child.name.startswith("upload-"):
+                    child.unlink(missing_ok=True)
+            except OSError:
+                continue
+    except Exception:
+        LOG.debug("Inbox cleanup skipped", exc_info=True)
+
+
 def _legacy_payload(session_dir):
     payload = coach_report.build_session_payload(session_dir)
     payload["summary"]["legacy"] = True
     return payload
 
 
-def _list_sessions():
+def _folder_cache_sig(folder):
+    sig = []
+    for name in ("session.json", "analysis.json", "session_meta.json", "court.json", "gpt_review.json"):
+        p = folder / name
+        try:
+            st = p.stat()
+            sig.append((name, st.st_mtime_ns, st.st_size))
+        except OSError:
+            sig.append((name, 0, 0))
+    first_strip = next((p.name for p in sorted(folder.glob("strip_s*.jpg"))), "")
+    sig.append(("strip", first_strip))
+    return tuple(sig)
+
+
+def _load_cached_session_entry(child, include_shots=False):
+    key = str(child.resolve())
+    sig = _folder_cache_sig(child)
+    with SESSION_CACHE_LOCK:
+        cached = SESSION_CACHE.get(key)
+        if cached and cached["sig"] == sig:
+            if not include_shots or cached.get("shots_loaded"):
+                return cached
+    session_json = child / "session.json"
+    analysis_json = child / "analysis.json"
+    if session_json.is_file():
+        payload = _read_json(session_json, {}) or {}
+    elif analysis_json.is_file():
+        payload = _legacy_payload(child)
+    else:
+        return None
+    summary = payload.get("summary") or {}
+    if not summary:
+        return None
+    summary = dict(summary)
+    archive_info(summary, child)
+    summary.setdefault("created_at", datetime.fromtimestamp(child.stat().st_mtime).isoformat(timespec="seconds"))
+    shots = _read_json(child / "court.json", []) if (child / "court.json").is_file() else []
+    entry = {
+        "sig": sig,
+        "summary": summary,
+        "coaching": payload.get("coaching") or {},
+        "shots": shots if isinstance(shots, list) else [],
+        "shots_loaded": True,
+    }
+    with SESSION_CACHE_LOCK:
+        SESSION_CACHE[key] = entry
+    return entry
+
+
+def _iter_session_entries(include_shots=False):
     root = _ensure_records_dir()
     deleted = _deleted_records()
-    rows = []
+    entries = []
+    active_keys = set()
     for child in root.iterdir():
         if not child.is_dir() or child.name.startswith(".") or child.is_junction() or child.is_symlink():
             continue
         if child.name in deleted:
             continue
-        session_json = child / "session.json"
-        analysis_json = child / "analysis.json"
-        if session_json.is_file():
-            payload = _read_json(session_json, {}) or {}
-            summary = payload.get("summary") or {}
-        elif analysis_json.is_file():
-            try:
-                summary = _legacy_payload(child)["summary"]
-            except Exception:
-                LOG.exception("Could not read legacy session %s", child)
-                continue
-        else:
+        if not ((child / "session.json").is_file() or (child / "analysis.json").is_file()):
             continue
-        if not summary:
+        try:
+            entry = _load_cached_session_entry(child, include_shots=include_shots)
+        except Exception:
+            LOG.exception("Could not read session %s", child)
             continue
-        archive_info(summary, child)
-        summary.setdefault("created_at", datetime.fromtimestamp(child.stat().st_mtime).isoformat(timespec="seconds"))
-        rows.append(summary)
-    rows.sort(key=lambda row: (row.get("training_date",""),str(row.get("created_at") or "")), reverse=True)
+        if entry:
+            entries.append(entry)
+            active_keys.add(str(child.resolve()))
+    # Prune cache entries for removed sessions under this root
+    root_prefix = str(root.resolve())
+    with SESSION_CACHE_LOCK:
+        for k in list(SESSION_CACHE):
+            if k.startswith(root_prefix) and k not in active_keys:
+                SESSION_CACHE.pop(k, None)
+    return entries
+
+
+def _list_sessions():
+    rows = [dict(entry["summary"]) for entry in _iter_session_entries(include_shots=False)]
+    rows.sort(key=lambda row: (row.get("training_date", ""), str(row.get("created_at") or "")), reverse=True)
     return rows
 
 
@@ -338,7 +456,7 @@ def media_busy():
         return any(task["status"] == "running" for task in MEDIA_JOBS.values())
 
 
-def start_media(folder, action):
+def start_media(folder, action, options=None):
     source = coach_report.find_video(folder)
     if not source or not source.is_file():
         raise ValueError("找不到原片，请检查训练记录文件夹。")
@@ -350,13 +468,13 @@ def start_media(folder, action):
         MEDIA_JOBS[key] = task
 
     def progress(fraction):
-        task["percent"] = min(99, int(fraction*100))
+        task["percent"] = min(99, max(0, int(fraction * 100)))
 
     def worker():
         try:
             if action == "repair":
                 playback.convert(source, progress)
-                with WRITE_LOCK:
+                with _session_lock(folder.name):
                     for name in ("report.html", "preview.html"):
                         report = folder / name
                         if report.is_file() and not report.is_symlink():
@@ -370,6 +488,19 @@ def start_media(folder, action):
                                     temp.replace(report)
                                 finally:
                                     temp.unlink(missing_ok=True)
+            elif action == "gpt_pack":
+                max_clips = int((options or {}).get("max_clips") or gpt_coach.MAX_CLIPS)
+                meta = gpt_coach.build_pack(
+                    folder, _ensure_records_dir(), COACH_PROFILE_PATH,
+                    max_clips=max_clips, progress=progress,
+                )
+                prompt_path = folder / gpt_coach.PACK_DIR / "gpt_prompt.txt"
+                prompt = prompt_path.read_text(encoding="utf-8") if prompt_path.is_file() else ""
+                meta = dict(meta)
+                meta["zip_url"] = f"/api/sessions/{folder.name}/file/{gpt_coach.PACK_ZIP}"
+                meta["prompt_url"] = f"/api/sessions/{folder.name}/file/{gpt_coach.PACK_DIR}/gpt_prompt.txt"
+                task["pack"] = meta
+                task["prompt"] = prompt
             else:
                 events = ball_scan.scan(source, progress)
                 _atomic_json(folder / "ball_candidates.json", events)
@@ -378,7 +509,7 @@ def start_media(folder, action):
             LOG.exception("Media task failed")
             task.update(status="failed", error=str(exc))
 
-    threading.Thread(target=worker, name=action).start()
+    threading.Thread(target=worker, name=action, daemon=True).start()
     return media_status(*key)
 
 
@@ -447,8 +578,10 @@ def _session_detail(session_id):
         "compatible": (session_dir / "playback.mp4").is_file(),
         "repair": media_status(session_dir, "repair"),
         "scan": media_status(session_dir, "scan"),
+        "gpt_pack_job": media_status(session_dir, "gpt_pack"),
         "candidates": _read_json(session_dir / "ball_candidates.json"),
         "court": _read_json(session_dir / "court.json", []),
+        "calibration_corners": footwork.load_corners(session_dir),
         "coaching": coaching_payload,
         "analysis": analysis,
         "meta": payload.get("meta") or {},
@@ -506,6 +639,7 @@ def _delete_session(session_id):
     except OSError as exc:
         raise ValueError("删除失败，文件可能仍被占用，请关闭视频预览后重试。") from exc
     _mark_record_deleted(session_id)
+    _invalidate_session_cache(folder)
     cleanup_pending = False
     try:
         shutil.rmtree(staging)
@@ -531,27 +665,10 @@ def _delete_session(session_id):
 
 
 def _training_insights():
-    root = _ensure_records_dir()
-    records = []
-    for summary in _list_sessions():
-        folder = root / str(summary.get("id") or "")
-        if not folder.is_dir():
-            continue
-        if (folder / "session.json").is_file():
-            payload = _read_json(folder / "session.json", {}) or {}
-        elif (folder / "analysis.json").is_file():
-            try:
-                payload = _legacy_payload(folder)
-            except Exception:
-                LOG.exception("Could not read legacy insights %s", folder)
-                payload = {}
-        else:
-            payload = {}
-        records.append({
-            "summary": summary,
-            "coaching": payload.get("coaching") or {},
-            "shots": _read_json(folder / "court.json", []) if (folder / "court.json").is_file() else [],
-        })
+    records = [
+        {"summary": entry["summary"], "coaching": entry["coaching"], "shots": entry["shots"]}
+        for entry in _iter_session_entries(include_shots=True)
+    ]
     return insights.build(records)
 
 
@@ -639,7 +756,10 @@ def _monitor_job(session_id):
         returncode = proc.wait()
         job["log_handle"].close()
         session_dir = Path(job["session_dir"])
-        if returncode != 0:
+        if job.get("cancelled"):
+            job["status"] = "cancelled"
+            job["error"] = "分析已取消。"
+        elif returncode != 0:
             tail = ""
             try:
                 tail = (session_dir / "analysis.log").read_text(encoding="utf-8", errors="replace")[-1800:]
@@ -650,7 +770,9 @@ def _monitor_job(session_id):
         else:
             try:
                 meta = _read_json(session_dir / "session_meta.json", {}) or {}
+                _compute_local_footwork(session_dir)
                 coach_report.generate_session(session_dir, meta)
+                _invalidate_session_cache(session_dir)
                 job["status"] = "done"
             except Exception as exc:
                 LOG.exception("Report generation failed for %s", session_id)
@@ -678,11 +800,40 @@ def _job_status(session_id):
         elapsed = round(time.time() - job["started"], 1) if status == "running" else None
     else:
         state = _read_json(session_dir / "job_state.json", {}) or {}
-        status = state.get("status") or ("done" if (session_dir / "session.json").is_file() else "running")
-        error = state.get("error")
+        if state.get("status"):
+            status = state["status"]
+        elif (session_dir / "session.json").is_file():
+            status = "done"
+        else:
+            live_file = session_dir / "live.json"
+            try:
+                stale = not live_file.is_file() or (time.time() - live_file.stat().st_mtime > 120)
+            except OSError:
+                stale = True
+            status = "error" if stale else "running"
+        error = state.get("error") or ("上次分析已中断，请重新导入或删除此草稿。" if status == "error" and not state.get("status") else None)
         elapsed = None
     live = _read_json(session_dir / "live.json", {}) or {}
     return {"id": session_id, "status": status, "error": error, "elapsed": elapsed, "live": live}
+
+
+def _cancel_job(session_id):
+    with JOBS_LOCK:
+        job = JOBS.get(session_id)
+        if not job or job.get("status") != "running":
+            return {"ok": True, "status": job["status"] if job else "idle"}
+        job["cancelled"] = True
+        proc = job.get("process")
+    if proc and proc.poll() is None:
+        try:
+            proc.terminate()
+            proc.wait(timeout=3)
+        except Exception:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+    return {"ok": True, "status": "cancelled"}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -779,10 +930,16 @@ class Handler(BaseHTTPRequestHandler):
                 self._serve_file(UI_DIR / "index.html", cache=True)
             elif path in ("/app.js", "/styles.css", "/court.js"):
                 self._serve_file(UI_DIR / path.lstrip("/"), cache=True)
+            elif re.fullmatch(r"/js/[A-Za-z0-9_-]+\.js", path):
+                target = (UI_DIR / path.lstrip("/")).resolve()
+                if not _is_within(target, UI_DIR / "js"):
+                    self._error("文件路径不允许", 403)
+                else:
+                    self._serve_file(target, cache=True)
             elif path == "/api/health":
                 root = _ensure_records_dir()
-                self._json({"ok": True, "version": APP_VERSION, "records_dir": str(root),
-                            "disk_free_gb": _disk_free_gb(root)})
+                self._json({"ok": True, "version": APP_VERSION, "app_dir": str(APP_DIR.resolve()),
+                            "records_dir": str(root), "disk_free_gb": _disk_free_gb(root)})
             elif path == "/api/settings":
                 root = _records_dir()
                 cloud_root = _cloud_dir()
@@ -805,7 +962,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not folder.is_dir():
                     raise FileNotFoundError("训练记录不存在。")
                 self._json({"cloud": _cloud_state(folder)})
-            elif re.fullmatch(r"/api/sessions/[A-Za-z0-9_-]+/(repair|scan)", path):
+            elif re.fullmatch(r"/api/sessions/[A-Za-z0-9_-]+/(repair|scan|gpt_pack)", path):
                 session_id, action = path.split("/")[3:]
                 folder = _ensure_records_dir() / session_id
                 result = media_status(folder, action)
@@ -851,11 +1008,20 @@ class Handler(BaseHTTPRequestHandler):
             self._error(str(exc), 500)
 
     def do_POST(self):
-        host = f"127.0.0.1:{self.server.server_port}"
-        if self.headers.get("Host") != host or self.headers.get("Origin", "http://" + host) != "http://" + host:
+        global ACTIVE_WRITES
+        port = self.server.server_port
+        allowed_hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
+        req_host = self.headers.get("Host") or ""
+        req_origin = self.headers.get("Origin")
+        if req_host not in allowed_hosts or (req_origin is not None and req_origin not in {f"http://{h}" for h in allowed_hosts}):
             return self._error("只接受本机工作台请求", 403)
-        with WRITE_LOCK:
+        with ACTIVE_WRITES_LOCK:
+            ACTIVE_WRITES += 1
+        try:
             self.handle_post()
+        finally:
+            with ACTIVE_WRITES_LOCK:
+                ACTIVE_WRITES = max(0, ACTIVE_WRITES - 1)
 
     def handle_post(self):
         parsed = urllib.parse.urlparse(self.path)
@@ -871,6 +1037,7 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError("选中了单次训练，请选择上一级记录文件夹。")
                 migrated = _copy_old_records(old, new) if body.get("migrate") else 0
                 _save_records_dir(new)
+                _invalidate_session_cache()
                 _update_records_shortcut(new)
                 self._json({"ok": True, "records_dir": str(new), "migrated": migrated,
                             "disk_free_gb": _disk_free_gb(new)})
@@ -885,7 +1052,8 @@ class Handler(BaseHTTPRequestHandler):
                     "disk_free_gb": _disk_free_gb(cloud_root) if cloud_root else None,
                 })
             elif path == "/api/pick-folder":
-                chosen = _pick_folder_dialog()
+                body = self._read_body()
+                chosen = _pick_folder_dialog(body.get("title") or "")
                 self._json({"path": chosen})
             elif path == "/api/open-folder":
                 root = _ensure_records_dir()
@@ -915,7 +1083,10 @@ class Handler(BaseHTTPRequestHandler):
                     args.append("--purge")
                 subprocess.Popen(args, cwd=APP_DIR, creationflags=CREATE_NO_WINDOW)
                 self._json({"ok": True})
-            elif re.fullmatch(r"/api/sessions/[A-Za-z0-9_-]+/(edit|track|court|undo|scan|repair)", path):
+            elif re.fullmatch(r"/api/jobs/[A-Za-z0-9_-]+/cancel", path):
+                session_id = path.split("/")[3]
+                self._json(_cancel_job(session_id))
+            elif re.fullmatch(r"/api/sessions/[A-Za-z0-9_-]+/(edit|track|court|undo|scan|repair|calibrate)", path):
                 session_id, action = path.split("/")[3:]
                 folder = _ensure_records_dir() / session_id
                 if folder.is_junction() or folder.is_symlink() or not (folder / "analysis.json").is_file():
@@ -926,36 +1097,58 @@ class Handler(BaseHTTPRequestHandler):
                 if action in ("scan", "repair"):
                     self._json(start_media(folder, action))
                 elif action == "edit":
-                    detail = _session_detail(session_id)
-                    meta = detail["meta"]
-                    hint = body.get("stroke_hint")
-                    scene = body.get("scene") or meta.get("scene") or "unspecified"
-                    if hint not in coaching.STROKE_HINTS | {"auto"} or not body.get("training_date"):
-                        raise ValueError("请选择训练日期和动作。")
-                    if scene not in coaching.SCENE_LABELS:
-                        raise ValueError("请选择有效的训练场景。")
-                    meta.update(training_date=training_date(body["training_date"]), stroke_hint=hint, scene=scene)
-                    coach_report.generate_session(folder, meta)
-                    _atomic_json(folder / "session_meta.json", meta)
-                    self._json({"ok":True})
+                    with _session_lock(session_id):
+                        detail = _session_detail(session_id)
+                        meta = detail["meta"]
+                        hint = body.get("stroke_hint")
+                        scene = body.get("scene") or meta.get("scene") or "unspecified"
+                        if hint not in coaching.STROKE_HINTS | {"auto"} or not body.get("training_date"):
+                            raise ValueError("请选择训练日期和动作。")
+                        if scene not in coaching.SCENE_LABELS:
+                            raise ValueError("请选择有效的训练场景。")
+                        meta.update(training_date=training_date(body["training_date"]), stroke_hint=hint, scene=scene)
+                        _atomic_json(folder / "session_meta.json", meta)
+                        coach_report.generate_session(folder, meta)
+                        _invalidate_session_cache(folder)
+                    self._json({"ok": True})
+                elif action == "calibrate":
+                    corners = court.validate_corners(body.get("corners")).tolist()
+                    with _session_lock(session_id):
+                        _atomic_json(folder / footwork.CALIBRATION_FILE, {
+                            "corners": corners,
+                            "updated_at": datetime.now().isoformat(timespec="seconds"),
+                        })
+                        foot = _compute_local_footwork(folder)
+                        if foot is None:
+                            foot = footwork.analyze_session(folder)
+                        coach_report.generate_session(folder)
+                        _invalidate_session_cache(folder)
+                    self._json({"ok": True, "corners": corners, "footwork": foot})
                 elif action == "track":
                     video = coach_report.find_video(folder)
                     if not video:
                         raise ValueError("需要原片。")
                     self._json(court.track(video, body))
                 else:
-                    file = folder / "court.json"
-                    rows = _read_json(file, []) if not file.exists() else json.loads(file.read_text(encoding="utf8"))
-                    if action == "court":
-                        row = court.measure(body)
-                        if any(r["kind"] == row["kind"] and abs(r["t1"]-row["t1"]) < .08 for r in rows):
-                            raise ValueError("该落点已记录，请检查时间或先撤销末球。")
-                        rows.append(row)
-                    elif rows:
-                        rows.pop()
-                    _atomic_json(file, rows)
-                    coach_report.generate_session(folder)
-                    self._json({"rows":rows})
+                    with _session_lock(session_id):
+                        file = folder / "court.json"
+                        rows = _read_json(file, []) if not file.exists() else json.loads(file.read_text(encoding="utf8"))
+                        if action == "court":
+                            row = court.measure(body)
+                            if any(r["kind"] == row["kind"] and abs(r["t1"] - row["t1"]) < .08 for r in rows):
+                                raise ValueError("该落点已记录，请检查时间或先撤销末球。")
+                            rows.append(row)
+                            _atomic_json(folder / footwork.CALIBRATION_FILE, {
+                                "corners": row["corners"],
+                                "updated_at": datetime.now().isoformat(timespec="seconds"),
+                            })
+                        elif rows:
+                            rows.pop()
+                        _atomic_json(file, rows)
+                        foot = _compute_local_footwork(folder)
+                        coach_report.generate_session(folder)
+                        _invalidate_session_cache(folder)
+                    self._json({"rows": rows, "footwork": foot})
             elif re.fullmatch(r"/api/sessions/[A-Za-z0-9_-]+/delete", path):
                 session_id = path.split("/")[3]
                 self._json(_delete_session(session_id))
@@ -974,7 +1167,9 @@ class Handler(BaseHTTPRequestHandler):
                 if not cloud_root:
                     raise ValueError("请先在设置页配置云端队列文件夹。")
                 if action == "import":
-                    result = cloud_queue.import_result(folder, cloud_root)
+                    with _session_lock(session_id):
+                        result = cloud_queue.import_result(folder, cloud_root)
+                        _invalidate_session_cache(folder)
                 elif action == "retry":
                     result = cloud_queue.retry_job(folder, cloud_root)
                 else:
@@ -1007,20 +1202,26 @@ class Handler(BaseHTTPRequestHandler):
                         max_clips = int(max_clips)
                     except (TypeError, ValueError):
                         max_clips = gpt_coach.MAX_CLIPS
-                    meta = gpt_coach.build_pack(
-                        folder, _ensure_records_dir(), COACH_PROFILE_PATH, max_clips=max_clips
-                    )
-                    prompt_path = folder / gpt_coach.PACK_DIR / "gpt_prompt.txt"
-                    prompt = prompt_path.read_text(encoding="utf-8") if prompt_path.is_file() else ""
-                    meta = dict(meta)
-                    meta["zip_url"] = f"/api/sessions/{session_id}/file/{gpt_coach.PACK_ZIP}"
-                    meta["prompt_url"] = f"/api/sessions/{session_id}/file/{gpt_coach.PACK_DIR}/gpt_prompt.txt"
-                    self._json({"ok": True, "pack": meta, "prompt": prompt})
+                    if body.get("async"):
+                        self._json({"ok": True, **start_media(folder, "gpt_pack", {"max_clips": max_clips})})
+                    else:
+                        with _session_lock(session_id):
+                            meta = gpt_coach.build_pack(
+                                folder, _ensure_records_dir(), COACH_PROFILE_PATH, max_clips=max_clips
+                            )
+                        prompt_path = folder / gpt_coach.PACK_DIR / "gpt_prompt.txt"
+                        prompt = prompt_path.read_text(encoding="utf-8") if prompt_path.is_file() else ""
+                        meta = dict(meta)
+                        meta["zip_url"] = f"/api/sessions/{session_id}/file/{gpt_coach.PACK_ZIP}"
+                        meta["prompt_url"] = f"/api/sessions/{session_id}/file/{gpt_coach.PACK_DIR}/gpt_prompt.txt"
+                        self._json({"ok": True, "pack": meta, "prompt": prompt})
                 else:
-                    review = gpt_coach.import_review(
-                        folder, body.get("text") or "", model=body.get("model") or ""
-                    )
-                    coach_report.generate_session(folder)
+                    with _session_lock(session_id):
+                        review = gpt_coach.import_review(
+                            folder, body.get("text") or "", model=body.get("model") or ""
+                        )
+                        coach_report.generate_session(folder)
+                        _invalidate_session_cache(folder)
                     self._json({"ok": True, "review": review})
             elif path == "/api/upload":
                 query = urllib.parse.parse_qs(parsed.query)
@@ -1147,25 +1348,33 @@ def _studio_health(port):
 
 
 def _handoff_default_port(port, no_browser):
-    """Reuse the same build, or ask an older local instance to free the default port."""
+    """Reuse the exact same installed build, or ask an older/different-dir instance to free the default port."""
     if port != 8765:
         return False
     running = []
+    current_dir = str(APP_DIR.resolve()).lower()
     for candidate in range(port, port + 20):
         health = _studio_health(candidate)
         if health:
-            running.append((candidate, health.get("version")))
-    same = next((candidate for candidate, version in running if version == APP_VERSION), None)
+            running.append((candidate, health.get("version"), str(health.get("app_dir") or "").lower()))
+    same = next(
+        (candidate for candidate, version, app_dir in running
+         if version == APP_VERSION and (not app_dir or app_dir == current_dir)),
+        None,
+    )
     if same:
         if not no_browser:
             webbrowser.open(f"http://127.0.0.1:{same}/")
         return True
-    older = [candidate for candidate, version in running if version != APP_VERSION]
+    older = [
+        candidate for candidate, version, app_dir in running
+        if version != APP_VERSION or (app_dir and app_dir != current_dir)
+    ]
     if not older:
         return False
     request = DATA_HOME / "close-studio.request"
     request.write_text("replace", encoding="utf-8")
-    deadline = time.time() + 2.5
+    deadline = time.time() + 4.0
     while time.time() < deadline:
         if all(_studio_health(candidate) is None for candidate in older):
             break
@@ -1183,9 +1392,10 @@ def main():
     parser.add_argument("--no-browser", action="store_true")
     args = parser.parse_args()
     DATA_HOME.mkdir(parents=True, exist_ok=True)
-    logging.basicConfig(filename=str(DATA_HOME / "studio.log"), level=logging.INFO,
-                        format="%(asctime)s %(levelname)s %(message)s")
-    _update_records_shortcut(_records_dir())
+    handler = RotatingFileHandler(str(DATA_HOME / "studio.log"), maxBytes=2 * 1024 * 1024, backupCount=3, encoding="utf-8")
+    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
+    logging.basicConfig(level=logging.INFO, handlers=[handler])
+    _cleanup_stale_inbox()
     if _handoff_default_port(args.port, args.no_browser):
         return
     server = None
@@ -1210,16 +1420,17 @@ def main():
         while True:
             server.handle_request()
             try:
-                closing = time.time() - request.stat().st_mtime < 8
+                closing = time.time() - request.stat().st_mtime < 12
             except FileNotFoundError:
                 closing = False
             if closing:
                 closing_requested = True
-            if closing_requested and WRITE_LOCK.acquire(blocking=False):
+            if closing_requested:
+                with ACTIVE_WRITES_LOCK:
+                    writing = ACTIVE_WRITES > 0
                 with JOBS_LOCK:
                     busy = media_busy() or any(job["status"] == "running" for job in JOBS.values())
-                WRITE_LOCK.release()
-                if not busy:
+                if not writing and not busy:
                     break
     except KeyboardInterrupt:
         pass

@@ -79,7 +79,7 @@ def previous_session(records):
     folder = records / "20261218-prev0001"
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "session.json").write_text(json.dumps({
-        "version": "0.8.1",
+        "version": "0.9.0",
         "summary": {
             "id": folder.name,
             "training_date": "2026-12-18",
@@ -460,7 +460,7 @@ def test_api(temp_root, records, session_dir):
     try:
         for _ in range(100):
             try:
-                if call(base, "health")["version"] == "0.8.1":
+                if call(base, "health")["version"] == "0.9.0":
                     break
             except OSError:
                 time.sleep(0.15)

@@ -6,7 +6,9 @@ import io
 import json
 from pathlib import Path
 import re
+import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 from PIL import Image
@@ -21,6 +23,9 @@ def _read_json(path, default=None):
 
 def _endpoint(base_url):
     base = str(base_url or "").strip().rstrip("/")
+    parsed = urllib.parse.urlparse(base)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise ValueError("AI Base URL 必须以 http:// 或 https:// 开头。")
     if base.endswith("/chat/completions"):
         return base
     if base.endswith(("/v1", "/openai")):
@@ -37,10 +42,24 @@ def _image_data(path, max_side=1080):
     return "data:image/jpeg;base64," + base64.b64encode(buffer.getvalue()).decode("ascii")
 
 
-def _images(session_dir, limit=6):
+def _images(session_dir, payload=None, limit=6):
     session_dir = Path(session_dir)
     candidates = [session_dir / "overview.jpg"]
-    candidates += sorted(session_dir.glob("strip_s*.jpg"))[:5]
+    selected_strips = []
+    analysis = _read_json(session_dir / "analysis.json")
+    if isinstance(analysis, dict) and isinstance(payload, dict):
+        try:
+            import gpt_coach
+            rows = gpt_coach._swing_catalog(analysis, payload.get("coaching") or {})
+            for item in gpt_coach.select_swings(rows, max_clips=max(1, limit - 1)):
+                strip = session_dir / f"strip_s{int(item['id']):02d}.jpg"
+                if strip.is_file() and strip not in selected_strips:
+                    selected_strips.append(strip)
+        except Exception:
+            selected_strips = []
+    if not selected_strips:
+        selected_strips = sorted(session_dir.glob("strip_s*.jpg"))[:max(1, limit - 1)]
+    candidates += selected_strips
     images = []
     for path in candidates:
         if len(images) >= limit:
@@ -176,19 +195,24 @@ def generate(session_dir, base_url="", api_key="", model="", timeout=120):
         return {"available": False, "reason": "缺少 session.json，无法生成 AI 复盘。"}
     footwork = _read_json(session_dir / "footwork.json")
     content = [{"type": "text", "text": _prompt(payload, footwork)}]
-    images = _images(session_dir)
+    images = _images(session_dir, payload=payload)
     for image in images:
         content.append({"type": "image_url", "image_url": {"url": image}})
     body = {
         "model": model,
         "temperature": 0.2,
+        "max_tokens": 1800,
         "messages": [
             {"role": "system", "content": "你是一名严谨的网球训练复盘教练。只输出合法 JSON。"},
             {"role": "user", "content": content},
         ],
     }
+    try:
+        endpoint = _endpoint(base_url)
+    except ValueError as exc:
+        return {"available": False, "reason": str(exc)}
     request = urllib.request.Request(
-        _endpoint(base_url),
+        endpoint,
         data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
         headers={
             "Authorization": "Bearer " + api_key,
@@ -197,24 +221,42 @@ def generate(session_dir, base_url="", api_key="", model="", timeout=120):
         },
         method="POST",
     )
-    try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            raw = json.loads(response.read().decode("utf-8"))
-        choices = raw.get("choices") or []
-        message = choices[0].get("message") if choices and isinstance(choices[0], dict) else {}
-        text = message.get("content") if isinstance(message, dict) else ""
-        if isinstance(text, list):
-            text = "".join(str(part.get("text") or "") for part in text if isinstance(part, dict))
-        parsed = _extract_json(text)
-        result = _normalize(parsed, model)
-        result["images_sent"] = len(images)
-        return result
-    except urllib.error.HTTPError as exc:
-        detail = ""
+    retryable_codes = {429, 500, 502, 503, 504}
+    last_error = None
+    for attempt in range(3):
         try:
-            detail = exc.read().decode("utf-8", errors="replace")[:300]
-        except Exception:
-            pass
-        return {"available": False, "reason": f"AI 接口返回 HTTP {exc.code}：{detail or exc.reason}"}
-    except Exception as exc:
-        return {"available": False, "reason": f"AI 教练接口调用失败：{exc}"}
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                raw = json.loads(response.read().decode("utf-8"))
+            choices = raw.get("choices") or []
+            message = choices[0].get("message") if choices and isinstance(choices[0], dict) else {}
+            text = message.get("content") if isinstance(message, dict) else ""
+            if isinstance(text, list):
+                text = "".join(str(part.get("text") or "") for part in text if isinstance(part, dict))
+            parsed = _extract_json(text)
+            result = _normalize(parsed, model)
+            result["images_sent"] = len(images)
+            return result
+        except urllib.error.HTTPError as exc:
+            detail = ""
+            try:
+                detail = exc.read().decode("utf-8", errors="replace")[:300]
+            except Exception:
+                pass
+            if exc.code in retryable_codes and attempt < 2:
+                retry_after = exc.headers.get("Retry-After") if exc.headers else None
+                try:
+                    delay = min(15.0, max(0.5, float(retry_after))) if retry_after else (1.5 * (2 ** attempt))
+                except ValueError:
+                    delay = 1.5 * (2 ** attempt)
+                time.sleep(delay)
+                continue
+            return {"available": False, "reason": f"AI 接口返回 HTTP {exc.code}：{detail or exc.reason}"}
+        except urllib.error.URLError as exc:
+            last_error = exc
+            if attempt < 2:
+                time.sleep(1.5 * (2 ** attempt))
+                continue
+            return {"available": False, "reason": f"AI 教练接口调用失败：{exc}"}
+        except Exception as exc:
+            return {"available": False, "reason": f"AI 教练接口调用失败：{exc}"}
+    return {"available": False, "reason": f"AI 教练接口调用失败：{last_error}"}

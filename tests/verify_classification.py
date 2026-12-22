@@ -233,7 +233,7 @@ def test_edit_recalculates():
         try:
             for _ in range(60):
                 try:
-                    if call(base, "health")["version"] == "0.8.1":
+                    if call(base, "health")["version"] == "0.9.0":
                         break
                 except OSError:
                     time.sleep(0.15)

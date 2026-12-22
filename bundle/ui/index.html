@@ -19,17 +19,17 @@
         <span><b>TENNIS</b><small>COACH · LOCAL</small></span>
       </a>
       <nav class="nav-list" aria-label="主导航">
-        <button class="nav-item active" data-nav="dashboard"><span class="nav-ico"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="3.5" y="3.5" width="7" height="7" rx="2"/><rect x="13.5" y="3.5" width="7" height="7" rx="2"/><rect x="3.5" y="13.5" width="7" height="7" rx="2"/><rect x="13.5" y="13.5" width="7" height="7" rx="2"/></svg></span><span>训练工作台</span></button>
-        <button class="nav-item" data-nav="insights"><span class="nav-ico"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4 19V5M4 19h16"/><path d="m7 15 4-5 4 3 5-7"/><circle cx="20" cy="6" r="1.5" fill="currentColor" stroke="none"/></svg></span><span>训练洞察</span></button>
-        <button class="nav-item" data-nav="history"><span class="nav-ico"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M8 9h8M8 13h8M8 17h5"/></svg></span><span>训练记录</span></button>
-        <button class="nav-item" data-nav="settings"><span class="nav-ico"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h2M10 17h10M4 12h5M13 12h7"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/><circle cx="11" cy="12" r="2"/></svg></span><span>设置</span></button>
+        <button class="nav-item active" data-nav="dashboard" aria-label="训练工作台" title="训练工作台"><span class="nav-ico"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="3.5" y="3.5" width="7" height="7" rx="2"/><rect x="13.5" y="3.5" width="7" height="7" rx="2"/><rect x="3.5" y="13.5" width="7" height="7" rx="2"/><rect x="13.5" y="13.5" width="7" height="7" rx="2"/></svg></span><span>训练工作台</span></button>
+        <button class="nav-item" data-nav="insights" aria-label="训练洞察" title="训练洞察"><span class="nav-ico"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4 19V5M4 19h16"/><path d="m7 15 4-5 4 3 5-7"/><circle cx="20" cy="6" r="1.5" fill="currentColor" stroke="none"/></svg></span><span>训练洞察</span></button>
+        <button class="nav-item" data-nav="history" aria-label="训练记录" title="训练记录"><span class="nav-ico"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M8 9h8M8 13h8M8 17h5"/></svg></span><span>训练记录</span></button>
+        <button class="nav-item" data-nav="settings" aria-label="设置" title="设置"><span class="nav-ico"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h2M10 17h10M4 12h5M13 12h7"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/><circle cx="11" cy="12" r="2"/></svg></span><span>设置</span></button>
       </nav>
       <div class="sidebar-bottom">
         <div class="privacy-card">
           <span class="privacy-dot"></span>
           <div><b>隐私优先</b><small>视频与报告只保存在这台电脑</small></div>
         </div>
-        <div class="sidebar-meta">v0.8.1 · 本地测量 + GPT 深度教练</div>
+        <div class="sidebar-meta">v0.9.0 · 本地测量 + GPT 深度教练</div>
       </div>
     </aside>
 
@@ -90,7 +90,7 @@
           </div>
 
           <div id="uploadProgress" class="upload-progress hidden">
-            <div class="upload-file-row"><div><b id="uploadFileName">—</b><small id="uploadFileMeta">正在导入视频…</small></div><span id="uploadPercent">0%</span></div>
+            <div class="upload-file-row"><div><b id="uploadFileName">—</b><small id="uploadFileMeta">正在导入视频…</small></div><div class="upload-file-right"><span id="uploadPercent">0%</span><button class="small-btn" id="cancelUploadBtn" type="button">取消上传</button></div></div>
             <div class="progress-track"><div id="uploadBar" class="progress-fill" style="width:0%"></div></div>
           </div>
         </div>
@@ -99,7 +99,7 @@
           <div class="section-head"><div><span class="kicker">STEP 02 · SETUP</span><h2>确认分析范围</h2></div><button class="text-btn" id="cancelDraftBtn" type="button">重新选择视频</button></div>
           <div class="setup-grid">
             <div class="frame-card">
-              <div class="frame-toolbar"><b>框选球员活动范围</b><span id="roiLabel">未框选 · 分析全画面</span></div>
+              <div class="frame-toolbar"><div><b>框选球员活动范围</b><small id="setupVideoMeta" class="setup-video-meta"></small></div><span id="roiLabel">未框选 · 分析全画面</span></div>
               <div class="roi-wrap">
                 <img id="framePreview" alt="视频首帧预览">
                 <canvas id="roiCanvas" aria-label="拖动框选球员活动范围"></canvas>
@@ -140,17 +140,17 @@
                 <canvas id="batchRoiCanvas" aria-label="拖动框选当前视频的球员活动范围"></canvas>
                 <div id="batchRoiHint" class="roi-hint">拖动框选当前视频的活动范围</div>
               </div>
-              <div class="frame-actions"><button class="small-btn" id="batchClearRoiBtn" type="button">使用全画面</button><span class="frame-note" id="batchRoiLabel">未框选 · 分析全画面</span></div>
+              <div class="frame-actions"><button class="small-btn" id="batchClearRoiBtn" type="button">使用全画面</button><button class="small-btn" id="applyBatchRoiBtn" type="button">应用当前框选/持拍手到全部</button><span class="frame-note" id="batchRoiLabel">未框选 · 分析全画面</span></div>
               <div class="form-row two"><label>开始时间（秒）<input id="batchStartSec" type="number" min="0" step="0.1" placeholder="0"></label><label>结束时间（秒）<input id="batchEndSec" type="number" min="0" step="0.1" placeholder="全片"></label></div>
               <div class="form-row two"><label>持拍手<select id="batchHandSelect"><option value="auto">自动判断</option><option value="right">右手</option><option value="left">左手</option></select></label><label>最多精细分析挥拍数<input id="batchMaxSwings" type="number" min="1" max="60" value="24"></label></div>
-              <p class="batch-side-note">所有视频共享以上当前视频的设置方式，各自独立保存框选与起止时间。</p>
+              <p class="batch-side-note">每个视频各自独立保存框选范围、持拍手与起止时间；也可一键应用当前框选与持拍手到全部视频。</p>
             </aside>
           </div>
           <div class="batch-footer"><p id="batchHint" class="muted">—</p><button class="primary-btn" id="startBatchBtn" type="button">开始分析全部 →</button></div>
         </div>
 
         <div id="analysisPanel" class="analysis-panel hidden">
-          <div class="section-head"><div><span class="kicker">STEP 03 · LIVE ANALYSIS</span><h2 id="liveTitle">正在分析你的动作…</h2></div><span class="live-badge"><i></i>LIVE</span></div>
+          <div class="section-head"><div><span class="kicker">STEP 03 · LIVE ANALYSIS</span><h2 id="liveTitle">正在分析你的动作…</h2></div><div class="analysis-head-actions"><button class="small-btn" id="cancelJobBtn" type="button">取消分析</button><span class="live-badge"><i></i>LIVE</span></div></div>
           <div id="batchRunStrip" class="batch-run-strip hidden"></div>
           <div class="analysis-grid">
             <div class="live-card">
@@ -306,7 +306,7 @@
             <p class="muted small" id="storageRecoveryNote">重装不会复制或恢复任何训练记录。当前生效路径以「当前生效」为准；在历史记录里删除的训练会写入本地删除记录，之后勾选迁移旧目录也不会自动复制回来。</p>
           </div>
           <div class="panel about-panel">
-            <span class="kicker">ABOUT THIS BUILD</span><h2>Tennis Coach AI v0.8.1</h2>
+            <span class="kicker">ABOUT THIS BUILD</span><h2>Tennis Coach AI v0.9.0</h2>
             <p class="muted">专为个人训练录像设计的本地动作复盘工具。默认本地离线，可按需把单次视频发送到你自己的云端 GPU 队列。</p>
             <div class="about-list"><div><b>实时追踪</b><span>分析时显示最新骨骼帧、肘角、膝角、躯干倾角</span></div><div><b>动力链时序</b><span>观察膝、髋、肩、肘、手的峰值先后，提示疑似上肢抢发力</span></div><div><b>GPT 深度教练</b><span>自动挑球剪辑原速/慢动作分析包，导入 GPT 复盘并沉淀长期技术档案</span></div><div><b>训练洞察</b><span>评分趋势、六维动作状态、训练构成与落点热区</span></div><div><b>AI 复盘包</b><span>一键导出指标、关键帧和文字摘要，便于进一步分析</span></div><div><b>隐私模式</b><span>所有视频与报告都保存在你配置的本地目录</span></div></div>
             <div class="about-note">单机位离线分析。球路实验室可扫描疑似落点，标定球场并确认出球和落地后估算水平均速。动力链时序为姿态代理指标，不能测量肌肉用力或真实动力链效率，动作角度与球路都需结合画面复核。</div>
@@ -314,7 +314,7 @@
         </div>
         <div class="panel cloud-settings-panel" id="settings-cloud">
           <div class="section-head"><div><span class="kicker">CLOUD GPU · OPTIONAL</span><h2>云端 GPU 队列</h2></div><span class="pill" id="cloudConfigPill">未配置</span></div>
-          <p class="muted">把 Google Drive 同步目录里的 <code>TennisCoach</code> 文件夹设为云端队列。本地工作台写入任务，Colab 或 GPU 服务器读取处理，完成后由本地工具导入。云端任务默认只保存当前视频，处理成功后自动删除。</p>
+          <p class="muted">把 Google Drive 同步目录里的 <code>TennisCoach</code> 文件夹设为云端队列。本机写入任务，Colab 或 GPU 服务器读取处理，完成后由本地工具导入。云端任务默认只保存当前视频，处理成功后自动删除。</p>
           <label class="field-label">云端队列文件夹路径</label>
           <div class="path-row"><input id="cloudDir" class="path-input" type="text" spellcheck="false" placeholder="G:\My Drive\TennisCoach"><button class="ghost-btn" id="pickCloudFolderBtn" type="button">浏览…</button></div>
           <div class="settings-actions"><button class="primary-btn" id="saveCloudBtn" type="button">保存云端设置</button><button class="ghost-btn" id="openCloudBtn" type="button">打开云端队列</button></div>
@@ -342,7 +342,7 @@
         </div>
         <div class="detail-main-grid">
           <div class="video-column">
-            <div class="panel video-card"><div class="section-head"><div><span class="kicker">FRAME BY FRAME</span><h3>视频与骨骼回放</h3></div><div class="video-tools"><label class="toggle"><input type="checkbox" id="showSkeleton" checked><span>显示骨骼</span></label><div class="speed-group"><button class="speed-btn" data-speed="0.25" type="button">0.25×</button><button class="speed-btn" data-speed="0.5" type="button">0.5×</button><button class="speed-btn active" data-speed="1" type="button">1×</button></div></div></div>
+            <div class="panel video-card"><div class="section-head"><div><span class="kicker">FRAME BY FRAME</span><h3>视频与骨骼回放</h3></div><div class="video-tools"><label class="toggle"><input type="checkbox" id="showSkeleton" checked><span>显示骨骼</span></label><div class="frame-step-group"><button class="speed-btn" id="mainPrevFrame" type="button" title="上一帧 (←)">‹ 上一帧</button><span class="video-timecode" id="videoTimecode">00:00.00 / --:--.--</span><button class="speed-btn" id="mainNextFrame" type="button" title="下一帧 (→)">下一帧 ›</button></div><div class="speed-group"><button class="speed-btn" data-speed="0.25" type="button">0.25×</button><button class="speed-btn" data-speed="0.5" type="button">0.5×</button><button class="speed-btn active" data-speed="1" type="button">1×</button></div></div></div>
               <div class="video-stage" id="videoStage"><video id="detailVideo" controls playsinline preload="auto"></video><canvas id="detailCanvas"></canvas><div id="videoEmpty" class="video-empty hidden">这条旧记录没有保存原视频和全片骨骼数据。<br>重新分析一次即可查看骨骼回放。</div></div>
               <div class="media-bar" id="repairBar">
                 <span role="status" id="repairStatus"></span>
@@ -358,8 +358,8 @@
                 <div id="turns"></div>
                 <p class="muted">追踪移动的黄绿色球。点候选查看轨迹和疑似落地帧，可用「标首次落地」修正。选择方向和目标区，补标出球点后记录。只统计已确认的球。</p>
               </section>
-              <p class="muted">固定机位拍全场。暂停上方原片，选工具后在画面上点选。先标单打四角，顺序为远左、远右、近右、近左。</p>
-              <div class="controls"><button id="calibrate">重标四角</button><button id="prevFrame">前一帧</button><button id="nextFrame">后一帧</button><button id="seed">点球追踪</button><button id="candidate">跳到疑似落点</button></div>
+              <p class="muted">固定机位拍全场。暂停上方原片，选工具后在画面上点选。先标单打四角，顺序为远左、远右、近右、近左；标完四角即可立即生成本地步法估算。</p>
+              <div class="controls"><button id="calibrate" type="button">重标四角</button><button id="undoCornerBtn" type="button" disabled>撤销一角</button><button id="saveCalibrateBtn" type="button" disabled>仅保存四角并算本地步法</button><button id="prevFrame" type="button">前一帧</button><button id="nextFrame" type="button">后一帧</button><button id="seed" type="button">点球追踪</button><button id="candidate" type="button">跳到疑似落点</button></div>
               <p id="courtStatus" role="status"></p>
               <div class="controls"><select id="direction" aria-label="球路方向"><option value="return">回球到远场</option><option value="feed">发球机到近场</option></select>
               <button id="startMark">标出球点</button><button id="endMark">标首次落地</button></div>
@@ -379,11 +379,19 @@
           <aside class="advice-column"><div class="section-head"><div><span class="kicker">COACH NOTES</span><h3>本次优先建议</h3></div></div><div id="issuesList" class="issues-list"></div></aside>
         </div>
         <section class="detail-section hidden" id="cloudCoachSection"><div class="section-head"><div><span class="kicker">CLOUD AI COACH</span><h3>云端 AI 教练复盘</h3></div><span class="pill" id="cloudCoachConfidence">—</span></div><div class="panel cloud-coach-body" id="cloudCoachBody"></div></section>
-        <section class="detail-section hidden" id="footworkSection"><div class="section-head"><div><span class="kicker">FOOTWORK TRACK</span><h3>跑动与步法估算</h3></div><span class="pill">需球场四角标定</span></div><div id="footworkCards" class="footwork-cards"></div><div class="panel footwork-map-panel"><div><h4>球场移动分布</h4><p class="muted" id="footworkNote"></p></div><div id="footworkHeatmap" class="footwork-heatmap"></div></div></section>
+        <section class="detail-section hidden" id="footworkSection"><div class="section-head"><div><span class="kicker">FOOTWORK TRACK</span><h3>跑动与步法估算</h3></div><span class="pill">支持本地与云端估算</span></div><div id="footworkCards" class="footwork-cards"></div><div class="panel footwork-map-panel"><div><h4>球场移动分布</h4><p class="muted" id="footworkNote"></p></div><div id="footworkHeatmap" class="footwork-heatmap"></div></div></section>
         <section class="detail-section" id="powerChainSection"><div class="section-head"><div><span class="kicker">POWER CHAIN TIMING</span><h3>动力链时序</h3></div><span class="pill">单机位姿态代理指标</span></div><div class="panel power-chain-panel" id="powerChainPanel"></div></section>
         <section class="detail-section" id="deepCoachSection">
           <div class="section-head"><div><span class="kicker">GPT DEEP COACH</span><h3>GPT 深度教练</h3></div><span class="pill" id="deepCoachPill">本地测量 + 视频精选</span></div>
           <div class="panel deep-coach-panel">
+            <div class="deep-coach-profile">
+              <label for="coachProfileNotes">长期目标 / 体感 / 想重点解决的问题（生成分析包前填写，会自动保存并一并交给 GPT）</label>
+              <textarea id="coachProfileNotes" class="deep-coach-textarea" maxlength="2000" placeholder="例如：正手总感觉手臂累；想解决发球机来球太顶；目标是一周后稳定连续拉 10 板…"></textarea>
+              <div class="deep-coach-actions">
+                <button class="ghost-btn" id="saveCoachProfileBtn" type="button">保存到个人技术档案</button>
+                <span class="muted small" id="coachProfileStatus"></span>
+              </div>
+            </div>
             <div class="deep-coach-grid">
               <article class="deep-coach-card">
                 <span class="deep-step">STEP 01</span>
@@ -404,17 +412,10 @@
                 <div class="deep-coach-actions">
                   <label class="ghost-btn file-btn">选择 JSON 文件<input type="file" id="gptImportFile" accept=".json,.txt" class="sr-file-input"></label>
                   <button class="primary-btn" id="importGptReviewBtn" type="button">导入复盘</button>
+                  <button class="text-btn" id="clearGptImportBtn" type="button">清空</button>
                 </div>
                 <p class="deep-coach-status" id="gptImportStatus" role="status"></p>
               </article>
-            </div>
-            <div class="deep-coach-profile">
-              <label for="coachProfileNotes">长期目标 / 体感 / 想重点解决的问题（会随分析包一起交给 GPT）</label>
-              <textarea id="coachProfileNotes" class="deep-coach-textarea" maxlength="2000" placeholder="例如：正手总感觉手臂累；想解决发球机来球太顶；目标是一周后稳定连续拉 10 板…"></textarea>
-              <div class="deep-coach-actions">
-                <button class="ghost-btn" id="saveCoachProfileBtn" type="button">保存到个人技术档案</button>
-                <span class="muted small" id="coachProfileStatus"></span>
-              </div>
             </div>
             <div id="gptReviewPanel" class="gpt-review-panel hidden"></div>
           </div>
@@ -455,7 +456,6 @@
       </div>
     </div>
   </div>
-  <script src="/app.js"></script>
-  <script src="/court.js"></script>
+  <script type="module" src="/app.js"></script>
 </body>
 </html>

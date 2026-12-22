@@ -3,8 +3,10 @@
 from datetime import datetime
 from html import escape
 import json
+import math
+import os
 from pathlib import Path
-import shutil
+import uuid
 import zipfile
 
 import coaching
@@ -85,10 +87,50 @@ def build_session_payload(session_dir, meta=None):
     return {"version": VERSION, "summary": summary, "coaching": notes, "meta": merged_meta}
 
 
-def _html_list(items, cls=""):
-    if not items:
+def _safe_float(value):
+    try:
+        v = float(value)
+        return v if math.isfinite(v) else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _compact_tracking(tracking):
+    if not isinstance(tracking, dict):
+        return {}
+    samples = tracking.get("samples")
+    if not isinstance(samples, list):
+        return tracking
+    out = []
+    for s in samples:
+        if not isinstance(s, dict):
+            continue
+        pose = s.get("pose")
+        if not isinstance(pose, list):
+            continue
+        compact_pose = [
+            [round(float(pt[0]), 3), round(float(pt[1]), 3), round(float(pt[2]), 2)]
+            if isinstance(pt, list) and len(pt) >= 3 and float(pt[2]) >= 0.25 else [0, 0, 0]
+            for pt in pose
+        ]
+        out.append({"t": round(float(s.get("t") or 0), 3), "pose": compact_pose})
+    return {"fps": tracking.get("fps"), "samples": out}
+
+
+def _render_footwork_html(foot):
+    if not isinstance(foot, dict) or not foot.get("available"):
         return ""
-    return f'<ul class="{cls}">' + "".join(f"<li>{escape(str(item))}</li>" for item in items) + "</ul>"
+    recovery = f"{foot['center_return_time_s']} 秒" if foot.get("center_return_time_s") is not None else "—"
+    lat = foot.get("lateral_share") or {}
+    return f"""<section class="section panel">
+      <div class="section-title"><h2>跑动与步法估算</h2><span class="pill">单机位脚踝投影 · 覆盖率 {round(float(foot.get('coverage') or 0)*100)}%</span></div>
+      <div class="stats">
+        <div class="stat"><b>{escape(str(foot.get('distance_m', '—')))} m</b><small>估算跑动距离</small></div>
+        <div class="stat"><b>{escape(str(foot.get('average_speed_kmh', '—')))} km/h</b><small>移动均速（峰值 {escape(str(foot.get('peak_speed_kmh', '—')))}）</small></div>
+        <div class="stat"><b>{escape(recovery)}</b><small>边路击球回中估算</small></div>
+      </div>
+      <p class="hint">左右分布：左 {lat.get('left',0)}% / 中 {lat.get('center',0)}% / 右 {lat.get('right',0)}%。{escape(str(foot.get('note') or ''))}</p>
+    </section>"""
 
 
 GPT_REPORT_CSS = """
@@ -170,11 +212,13 @@ def _render_gpt_review_html(review):
     for item in review.get("swing_notes") or []:
         if not isinstance(item, dict):
             continue
-        title = ""
+        title_parts = []
         if item.get("ball_id") is not None:
-            title += f"第 {item.get('ball_id')} 球"
-        if item.get("time_s") is not None:
-            title += f" · {float(item.get('time_s')):.1f}s"
+            title_parts.append(f"第 {item.get('ball_id')} 球")
+        ts_val = _safe_float(item.get("time_s"))
+        if ts_val is not None:
+            title_parts.append(f"{ts_val:.1f}s")
+        title = " · ".join(title_parts)
         body = " ".join(
             str(part) for part in (item.get("observation"), item.get("suggestion")) if part
         )
@@ -224,7 +268,7 @@ def render_report_html(session_dir, payload):
         swing_links = ""
         if issue.get("swings") and video:
             swing_links = '<div class="jump-row">' + "".join(
-                f'<button class="jump" data-time="{next((s.get("time_s") for s in notes["swings"] if s.get("id") == sid), 0)}">第 {sid} 球</button>'
+                f'<button class="jump" data-time="{_safe_float(next((s.get("time_s") for s in notes["swings"] if s.get("id") == sid), 0)) or 0:.3f}">第 {escape(str(sid))} 球</button>'
                 for sid in issue["swings"][:4]
             ) + "</div>"
         issue_cards.append(f"""
@@ -274,7 +318,7 @@ def render_report_html(session_dir, payload):
           <div class="section-title"><h2>动力链时序</h2><span class="pill">单机位代理 · 环节顺接 {escape(str(power_chain.get('matched', 0)))}/{escape(str(power_chain.get('pair_total', 4)))}</span></div>
           <p class="pc-headline">{escape(power_chain.get('headline') or '')}</p>
           <p class="hint">{escape(power_chain.get('evidence') or '')}</p>
-          <div class="pc-axis"><span>{int(float(window[0])*1000):+d} ms</span><span>估计触球 0 ms</span><span>{int(float(window[1])*1000):+d} ms</span></div>
+          <div class="pc-axis"><div></div><div class="pc-axis-rail"><span class="pc-axis-start">{int(float(window[0])*1000):+d} ms</span><span class="pc-axis-zero" style="left:{contact_pos:.1f}%">触球 0 ms</span><span class="pc-axis-end">{int(float(window[1])*1000):+d} ms</span></div><div></div></div>
           <div class="pc-list">{''.join(pc_rows)}</div>
           <p class="hint"><strong>动作提示：</strong>{escape(power_chain.get('cue') or '')}　{escape(power_chain.get('note') or '')}</p>
         </section>"""
@@ -286,6 +330,7 @@ def render_report_html(session_dir, payload):
           <p class="hint">{escape(power_chain.get('note') or '')}</p>
         </section>"""
     gpt_block = _render_gpt_review_html(_read_json(session_dir / "gpt_review.json"))
+    footwork_block = _render_footwork_html(_read_json(session_dir / "footwork.json"))
     swing_labels = {
         row.get("id"): row.get("label")
         for row in notes.get("swings", [])
@@ -293,15 +338,16 @@ def render_report_html(session_dir, payload):
     }
     swing_cards = []
     for swing in analysis.get("swings", []):
+        sid_safe = escape(str(swing.get("id")))
         strip = swing.get("strip") or f"strip_s{int(swing.get('id', 0)):02d}.jpg"
         m = swing.get("metrics") or {}
         pc = swing.get("power_chain") or {}
         pc_chip = f'<span>发力顺序 {escape(pc.get("order_label") or "")}</span>' if pc.get("available") else ""
         swing_cards.append(f"""
         <article class="swing-card">
-          <div class="swing-head"><h3>第 {swing.get('id')} 球 · {float(swing.get('time_s', 0)):.1f}s</h3><span>{escape(swing_labels.get(swing.get('id')) or coaching.STROKE_LABELS.get(swing.get('guess'), swing.get('guess') or '待确认'))} · 姿态质量 {float(swing.get('pose_quality') or 0):.2f}</span></div>
-          <img src="{escape(strip)}" alt="第 {swing.get('id')} 球动作分解">
-          <div class="mini-metrics"><span>肘角 {escape(str(m.get('elbow_angle_contact', '—')))}°</span><span>持拍侧膝角 {escape(str(m.get('knee_min_hitting_side', '—')))}°</span><span>髋肩分离 {escape(str(m.get('hip_shoulder_separation_max', '—')))}°</span><span>击球伸展 {escape(str(m.get('contact_side_reach', '—')))}</span>{pc_chip}</div>
+          <div class="swing-head"><h3>第 {sid_safe} 球 · {(_safe_float(swing.get('time_s')) or 0):.1f}s</h3><span>{escape(swing_labels.get(swing.get('id')) or coaching.STROKE_LABELS.get(swing.get('guess'), swing.get('guess') or '待确认'))} · 姿态质量 {(_safe_float(swing.get('pose_quality')) or 0):.2f}</span></div>
+          <img src="{escape(strip)}" alt="第 {sid_safe} 球动作分解">
+          <div class="mini-metrics"><span>肘角 {escape(str(m.get('elbow_angle_contact', '—')))}°</span><span>持拍侧膝角 {escape(str(m.get('knee_min_hitting_side', '—')))}°</span><span>髋肩分离 {escape(str(m.get('hip_shoulder_separation_max', '—')))}°</span><span>击球伸展 {escape(str(m.get('contact_body_distance', m.get('contact_side_reach', '—'))))}</span>{pc_chip}</div>
         </article>""")
     if not swing_cards:
         swing_cards.append('<p class="empty">本次没有生成可展示的挥拍分解图。请调整拍摄距离、光线或框选范围后重试。</p>')
@@ -313,22 +359,24 @@ def render_report_html(session_dir, payload):
           <div class="stage"><video id="player" controls playsinline preload="metadata" src="{ 'playback.mp4' if (session_dir / 'playback.mp4').is_file() else escape(video.name) }"></video><canvas id="poseCanvas"></canvas></div>
           <p class="hint">拖动进度条查看每一帧；骨骼来自扫描阶段的估计关键点，可能比原视频帧率低，画面中只作动作观察参考。</p>
         </section>"""
-    tracking_json = json.dumps(tracking or {}, ensure_ascii=False, separators=(",", ":")).replace("</", "<\\/")
+    tracking_json = json.dumps(_compact_tracking(tracking), ensure_ascii=False, separators=(",", ":")).replace("</", "<\\/")
     hand = analysis.get("racket_hand") or "right"
+    hand_json = json.dumps(hand).replace("</", "<\\/")
     html = f"""<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>网球训练复盘 · {escape(summary['video_name'])}</title>
 <style>
-:root{{--bg:#0a1110;--panel:#11211d;--line:#29423a;--text:#f2f7ef;--muted:#9bb3aa;--lime:#d7ff64;--mint:#79e4c1;--coral:#ff9270;--blue:#7cc4ff}}
+:root{{--bg:#0a1110;--panel:#11211d;--line:#29423a;--text:#f2f7ef;--muted:#9bb3aa;--muted-2:#7f9a90;--lime:#d7ff64;--mint:#79e4c1;--coral:#ff9270;--blue:#7cc4ff}}
 *{{box-sizing:border-box}}body{{margin:0;background:radial-gradient(1200px 600px at 85% -10%,#1b3a2e 0,transparent 55%),var(--bg);color:var(--text);font:15px/1.7 'Segoe UI','Microsoft YaHei UI',sans-serif}}
-.wrap{{max-width:1180px;margin:auto;padding:38px 24px 64px}}a{{color:var(--lime)}}header{{display:flex;justify-content:space-between;gap:18px;align-items:flex-start;margin-bottom:26px}}.brand{{color:var(--lime);font-weight:800;letter-spacing:.18em;font-size:12px}}h1{{font-size:clamp(26px,4vw,42px);line-height:1.2;margin:10px 0}}h2{{margin:0;font-size:19px}}h3{{margin:0;font-size:17px}}p{{margin:7px 0}}.sub{{color:var(--muted);margin:0}}.badges{{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}}.badge,.pill{{border:1px solid var(--line);border-radius:999px;padding:5px 11px;color:var(--muted);font-size:12px;white-space:nowrap}}.badge.lime{{border-color:#799d30;color:var(--lime)}}.hero{{display:grid;grid-template-columns:1.5fr 1fr;gap:18px;margin-bottom:20px}}.panel{{background:linear-gradient(145deg,rgba(22,45,38,.92),rgba(14,28,25,.95));border:1px solid var(--line);border-radius:20px;padding:22px}}.score-box{{display:flex;gap:18px;align-items:center}}.ring{{width:116px;height:116px;flex:0 0 auto;border-radius:50%;display:grid;place-items:center;background:conic-gradient(var(--lime) {pct}%,#233a32 0);position:relative}}.ring:before{{content:"";position:absolute;inset:8px;border-radius:50%;background:#10221d}}.ring div{{position:relative;text-align:center}}.ring b{{font-size:31px;display:block;line-height:1}}.ring small{{font-size:11px;color:var(--muted)}}.stats{{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-top:16px}}.stat{{border-top:1px solid var(--line);padding-top:10px}}.stat b{{display:block;font-size:20px;color:var(--lime)}}.stat small{{color:var(--muted)}}.section-title{{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:14px}}.section-title label{{color:var(--muted);font-size:13px}}.stage{{position:relative;background:#07100e;border-radius:12px;overflow:hidden;line-height:0}}.stage video{{width:100%;max-height:640px;display:block;background:#07100e}}.stage canvas{{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}}.hint{{color:var(--muted);font-size:12px;margin:10px 0 0}}.issues{{display:grid;gap:14px}}.issue{{border:1px solid var(--line);border-left:3px solid var(--blue);border-radius:14px;padding:18px 20px;background:rgba(15,30,26,.8)}}.issue.high{{border-left-color:var(--coral)}}.issue.medium{{border-left-color:#ffd166}}.issue.low{{border-left-color:var(--blue)}}.issue.good{{border-left-color:var(--lime)}}.issue-head{{display:flex;align-items:center;gap:9px}}.dot{{width:8px;height:8px;border-radius:50%;background:var(--blue)}}.high .dot{{background:var(--coral)}}.medium .dot{{background:#ffd166}}.good .dot{{background:var(--lime)}}.severity{{margin-left:auto;font-size:12px;color:var(--muted)}}.evidence{{color:#dce9e1}}.drill{{background:#0d1c18;border:1px solid #264139;border-radius:10px;padding:12px 14px;margin:10px 0}}.drill em{{color:var(--lime);font-style:normal;font-size:13px}}.target{{color:var(--muted)}}.jump-row{{display:flex;gap:8px;flex-wrap:wrap}}.jump{{background:#173127;color:var(--lime);border:1px solid #426543;border-radius:999px;padding:5px 11px;cursor:pointer}}.dims{{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}}.dim{{border:1px solid var(--line);border-radius:14px;padding:15px;background:rgba(15,30,26,.75)}}.dim-top{{display:flex;justify-content:space-between;color:var(--muted);font-size:13px}}.dim-top b{{color:var(--mint);font-weight:600}}.dim.watch .dim-top b{{color:#ffd166}}.dim.unknown .dim-top b{{color:var(--muted)}}.dim-value{{font-size:25px;font-weight:700;margin:7px 0}}.dim-value small{{font-size:11px;color:var(--muted);font-weight:400;margin-left:5px}}.dim p{{font-size:13px;color:#d7e6dd}}.dim>small{{font-size:12px;color:var(--muted)}}.plan{{list-style:none;padding:0;margin:0;display:grid;gap:12px}}.plan li{{display:flex;gap:13px;border-bottom:1px solid var(--line);padding-bottom:12px}}.plan li:last-child{{border:0;padding-bottom:0}}.plan-no{{color:var(--lime);font-weight:800;font-size:18px}}.plan small{{color:var(--muted)}}.swings{{display:grid;grid-template-columns:repeat(2,1fr);gap:15px}}.swing-card{{border:1px solid var(--line);border-radius:14px;padding:12px;background:#0d1c18}}.swing-head{{display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:8px}}.swing-head span{{font-size:12px;color:var(--muted)}}.swing-card img{{width:100%;border-radius:8px;display:block}}.mini-metrics{{display:flex;flex-wrap:wrap;gap:6px;margin-top:9px}}.mini-metrics span{{font-size:11px;color:var(--muted);border:1px solid var(--line);border-radius:6px;padding:3px 6px}}.section{{margin-top:22px}}.disclaimer{{color:var(--muted);font-size:12px;border-top:1px solid var(--line);padding-top:18px;margin-top:26px}}@media(max-width:850px){{.hero{{grid-template-columns:1fr}}.dims{{grid-template-columns:repeat(2,1fr)}}.swings{{grid-template-columns:1fr}}}}@media(max-width:520px){{.wrap{{padding:24px 14px 44px}}.dims{{grid-template-columns:1fr}}.stats{{grid-template-columns:repeat(2,1fr)}}.panel{{padding:16px}}}}
+.wrap{{max-width:1180px;margin:auto;padding:38px 24px 64px}}a{{color:var(--lime)}}header{{display:flex;justify-content:space-between;gap:18px;align-items:flex-start;margin-bottom:26px}}.brand{{color:var(--lime);font-weight:800;letter-spacing:.18em;font-size:12px}}h1{{font-size:clamp(26px,4vw,42px);line-height:1.2;margin:10px 0}}h2{{margin:0;font-size:19px}}h3{{margin:0;font-size:17px}}p{{margin:7px 0}}.sub{{color:var(--muted);margin:0}}.badges{{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}}.badge,.pill{{border:1px solid var(--line);border-radius:999px;padding:5px 11px;color:var(--muted);font-size:12px;white-space:nowrap}}.badge.lime{{border-color:#799d30;color:var(--lime)}}.hero{{display:grid;grid-template-columns:1.5fr 1fr;gap:18px;margin-bottom:20px}}.panel{{background:linear-gradient(145deg,rgba(22,45,38,.92),rgba(14,28,25,.95));border:1px solid var(--line);border-radius:20px;padding:22px}}.score-box{{display:flex;gap:18px;align-items:center}}.ring{{width:116px;height:116px;flex:0 0 auto;border-radius:50%;display:grid;place-items:center;background:conic-gradient(var(--lime) {pct}%,#233a32 0);position:relative}}.ring:before{{content:"";position:absolute;inset:8px;border-radius:50%;background:#10221d}}.ring div{{position:relative;text-align:center}}.ring b{{font-size:31px;display:block;line-height:1}}.ring small{{font-size:11px;color:var(--muted)}}.stats{{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-top:16px}}.stat{{border-top:1px solid var(--line);padding-top:10px}}.stat b{{display:block;font-size:20px;color:var(--lime)}}.stat small{{color:var(--muted)}}.section-title{{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:14px}}.section-title label{{color:var(--muted);font-size:13px}}.stage{{position:relative;width:fit-content;max-width:100%;margin:0 auto;background:#07100e;border-radius:12px;overflow:hidden;line-height:0}}.stage video{{width:auto;max-width:100%;max-height:640px;display:block;background:#07100e}}.stage canvas{{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}}.hint{{color:var(--muted);font-size:12px;margin:10px 0 0}}.issues{{display:grid;gap:14px}}.issue{{border:1px solid var(--line);border-left:3px solid var(--blue);border-radius:14px;padding:18px 20px;background:rgba(15,30,26,.8)}}.issue.high{{border-left-color:var(--coral)}}.issue.medium{{border-left-color:#ffd166}}.issue.low{{border-left-color:var(--blue)}}.issue.good{{border-left-color:var(--lime)}}.issue-head{{display:flex;align-items:center;gap:9px}}.dot{{width:8px;height:8px;border-radius:50%;background:var(--blue)}}.high .dot{{background:var(--coral)}}.medium .dot{{background:#ffd166}}.good .dot{{background:var(--lime)}}.severity{{margin-left:auto;font-size:12px;color:var(--muted)}}.evidence{{color:#dce9e1}}.drill{{background:#0d1c18;border:1px solid #264139;border-radius:10px;padding:12px 14px;margin:10px 0}}.drill em{{color:var(--lime);font-style:normal;font-size:13px}}.target{{color:var(--muted)}}.jump-row{{display:flex;gap:8px;flex-wrap:wrap}}.jump{{background:#173127;color:var(--lime);border:1px solid #426543;border-radius:999px;padding:5px 11px;cursor:pointer}}.dims{{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}}.dim{{border:1px solid var(--line);border-radius:14px;padding:15px;background:rgba(15,30,26,.75)}}.dim-top{{display:flex;justify-content:space-between;color:var(--muted);font-size:13px}}.dim-top b{{color:var(--mint);font-weight:600}}.dim.watch .dim-top b{{color:#ffd166}}.dim.unknown .dim-top b{{color:var(--muted)}}.dim-value{{font-size:25px;font-weight:700;margin:7px 0}}.dim-value small{{font-size:11px;color:var(--muted);font-weight:400;margin-left:5px}}.dim p{{font-size:13px;color:#d7e6dd}}.dim>small{{font-size:12px;color:var(--muted)}}.plan{{list-style:none;padding:0;margin:0;display:grid;gap:12px}}.plan li{{display:flex;gap:13px;border-bottom:1px solid var(--line);padding-bottom:12px}}.plan li:last-child{{border:0;padding-bottom:0}}.plan-no{{color:var(--lime);font-weight:800;font-size:18px}}.plan small{{color:var(--muted)}}.swings{{display:grid;grid-template-columns:repeat(2,1fr);gap:15px}}.swing-card{{border:1px solid var(--line);border-radius:14px;padding:12px;background:#0d1c18}}.swing-head{{display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:8px}}.swing-head span{{font-size:12px;color:var(--muted)}}.swing-card img{{width:100%;border-radius:8px;display:block}}.mini-metrics{{display:flex;flex-wrap:wrap;gap:6px;margin-top:9px}}.mini-metrics span{{font-size:11px;color:var(--muted);border:1px solid var(--line);border-radius:6px;padding:3px 6px}}.section{{margin-top:22px}}.disclaimer{{color:var(--muted);font-size:12px;border-top:1px solid var(--line);padding-top:18px;margin-top:26px}}@media(max-width:850px){{.hero{{grid-template-columns:1fr}}.dims{{grid-template-columns:repeat(2,1fr)}}.swings{{grid-template-columns:1fr}}}}@media(max-width:520px){{.wrap{{padding:24px 14px 44px}}.dims{{grid-template-columns:1fr}}.stats{{grid-template-columns:repeat(2,1fr)}}.panel{{padding:16px}}}}
 </style><style>
-.pc-headline{{font-size:17px;color:#eaf7dd;margin:0 0 6px}}.pc-axis{{display:grid;grid-template-columns:1fr 1fr 1fr;color:var(--muted-2);font-size:11px;margin:18px 0 6px;padding-left:126px}}.pc-axis span:nth-child(2){{text-align:center}}.pc-axis span:last-child{{text-align:right}}.pc-list{{display:grid;gap:8px}}.pc-row{{display:grid;grid-template-columns:118px minmax(0,1fr) 130px;gap:10px;align-items:center;border:1px solid var(--line);border-radius:12px;padding:10px 12px;background:rgba(13,28,24,.78)}}.pc-name b{{display:block;font-size:13px}}.pc-name small,.pc-value small{{color:var(--muted);font-size:10px;margin-left:4px}}.pc-value{{text-align:right;font-weight:700;color:var(--lime);font-variant-numeric:tabular-nums}}.pc-rail{{position:relative;height:22px;border-radius:999px;background:linear-gradient(90deg,#102b23,#19382d);border:1px solid #28483d}}.pc-contact{{position:absolute;top:-5px;bottom:-5px;width:1px;background:rgba(255,255,255,.38)}}.pc-dot{{position:absolute;top:50%;width:13px;height:13px;margin:-6.5px 0 0 -6.5px;border-radius:50%;background:var(--lime);box-shadow:0 0 0 4px rgba(215,255,100,.16),0 0 16px rgba(215,255,100,.4)}}@media(max-width:620px){{.pc-axis{{padding-left:0}}.pc-row{{grid-template-columns:1fr auto}}.pc-rail{{grid-column:1/-1;grid-row:2}}.pc-value{{grid-column:2;grid-row:1}}.pc-name{{grid-column:1;grid-row:1}}}}
+.pc-headline{{font-size:17px;color:#eaf7dd;margin:0 0 6px}}.pc-axis{{display:grid;grid-template-columns:118px minmax(0,1fr) 130px;gap:10px;padding:0 12px;color:var(--muted-2);font-size:11px;margin:18px 0 6px}}.pc-axis-rail{{position:relative;height:18px;display:flex;justify-content:space-between;align-items:center}}.pc-axis-zero{{position:absolute;top:0;transform:translateX(-50%);color:var(--lime);white-space:nowrap}}.pc-list{{display:grid;gap:8px}}.pc-row{{display:grid;grid-template-columns:118px minmax(0,1fr) 130px;gap:10px;align-items:center;border:1px solid var(--line);border-radius:12px;padding:10px 12px;background:rgba(13,28,24,.78)}}.pc-name b{{display:block;font-size:13px}}.pc-name small,.pc-value small{{color:var(--muted);font-size:10px;margin-left:4px}}.pc-value{{text-align:right;font-weight:700;color:var(--lime);font-variant-numeric:tabular-nums}}.pc-rail{{position:relative;height:22px;border-radius:999px;background:linear-gradient(90deg,#102b23,#19382d);border:1px solid #28483d}}.pc-contact{{position:absolute;top:-5px;bottom:-5px;width:1px;background:rgba(255,255,255,.38)}}.pc-dot{{position:absolute;top:50%;width:13px;height:13px;margin:-6.5px 0 0 -6.5px;border-radius:50%;background:var(--lime);box-shadow:0 0 0 4px rgba(215,255,100,.16),0 0 16px rgba(215,255,100,.4)}}@media(max-width:620px){{.pc-axis{{grid-template-columns:1fr;padding:0}}.pc-axis>div:first-child,.pc-axis>div:last-child{{display:none}}.pc-row{{grid-template-columns:1fr auto}}.pc-rail{{grid-column:1/-1;grid-row:2}}.pc-value{{grid-column:2;grid-row:1}}.pc-name{{grid-column:1;grid-row:1}}}}
 </style><style>{GPT_REPORT_CSS}</style></head><body><div class="wrap">
 <header><div><div class="brand">TENNIS COACH / LOCAL REVIEW</div><h1>{escape(summary['video_name'])}</h1><p class="sub">训练复盘 · {escape(summary['training_date'])}</p><div class="badges"><span class="badge lime">{escape(summary['stroke_label'])}</span><span class="badge">{escape(summary['racket_hand_label'])}持拍</span><span class="badge">候选 {summary['total_swings']} 球</span><span class="badge">精细 {summary.get('detailed_swings', summary['valid_swings'])} 球</span><span class="badge">有效 {summary['valid_swings']} 球</span><span class="badge">检出率 {float(summary.get('pose_detection_rate') or 0):.0%}</span></div></div><a class="pill" href="coach_brief.txt">查看文字摘要</a></header>
 <section class="hero"><div class="panel"><div class="section-title"><h2>本次结论</h2><span class="pill">规则初筛 · 置信度{escape(notes['confidence_label'])}</span></div><p style="font-size:17px">{escape(notes['summary'])}</p><div class="stats"><div class="stat"><b>{summary['valid_swings']} / {summary['total_swings']}</b><small>有效 / 候选挥拍</small></div><div class="stat"><b>{float(summary.get('pose_detection_rate') or 0):.0%}</b><small>扫描姿态检出率</small></div><div class="stat"><b>{escape(summary['top_issue'])}</b><small>最优先关注</small></div></div></div><div class="panel"><div class="score-box"><div class="ring"><div><b>{score_text}</b><small>/ 100</small></div></div><div><h2>动作初筛分</h2><p class="sub">只用于同一机位、同一击球类型的前后趋势比较，不是专业教练评分。</p><p style="color:var(--muted);font-size:12px">有效样本 {summary['valid_swings']} 个 · 覆盖率 {float(summary.get('coverage') or 0):.0%}</p></div></div></div></section>
 {video_block}
 {power_chain_block}
+{footwork_block}
 {gpt_block}
 <section class="section"><div class="section-title"><h2>优先建议</h2><span class="pill">按优先级排序</span></div><div class="issues">{''.join(issue_cards)}</div></section>
 <section class="section"><div class="section-title"><h2>动作观察</h2><span class="pill">数值来自单目姿态估算</span></div><div class="dims">{''.join(dim_rows)}</div></section>
@@ -339,16 +387,18 @@ def render_report_html(session_dir, payload):
 window.__TRACKING__ = {tracking_json};
 (function(){{
   const video=document.getElementById('player'),canvas=document.getElementById('poseCanvas');
-  if(!video||!canvas)return;const ctx=canvas.getContext('2d');const tracking=window.__TRACKING__||{{}};const samples=tracking.samples||[];const hand={json.dumps(hand)};
+  if(!video||!canvas)return;const ctx=canvas.getContext('2d');const tracking=window.__TRACKING__||{{}};const samples=tracking.samples||[];const hand={hand_json};
   const bones=[[11,12],[11,13],[13,15],[12,14],[14,16],[11,23],[12,24],[23,24],[23,25],[25,27],[24,26],[26,28],[27,31],[28,32],[27,29],[28,30]];
-  const toggle=document.getElementById('showPose');
+  const toggle=document.getElementById('showPose');let rafId=0;
   function nearest(t){{let lo=0,hi=samples.length-1;while(lo<hi){{const mid=(lo+hi)>>1;if(samples[mid].t<t)lo=mid+1;else hi=mid;}}if(!samples.length)return null;if(lo>0&&Math.abs(samples[lo-1].t-t)<Math.abs(samples[lo].t-t))lo--;return samples[lo];}}
-  function draw(){{const w=video.videoWidth,h=video.videoHeight;if(!w||!h)return;if(canvas.width!==w||canvas.height!==h){{canvas.width=w;canvas.height=h;}}ctx.clearRect(0,0,w,h);if(toggle&&!toggle.checked)return;const s=nearest(video.currentTime);if(!s||Math.abs(s.t-video.currentTime)>.12)return;const p=s.pose;const dom=hand==='left'?[11,13,15]:[12,14,16];ctx.lineCap='round';ctx.lineWidth=Math.max(2,w/330);
-    bones.forEach(([a,b])=>{{if(p[a][2]<0.3||p[b][2]<0.3)return;const active=dom.includes(a)&&dom.includes(b);ctx.strokeStyle=active?'#d7ff64':'#79e4c1';ctx.beginPath();ctx.moveTo(p[a][0]*w,p[a][1]*h);ctx.lineTo(p[b][0]*w,p[b][1]*h);ctx.stroke();}});
-    p.forEach((pt,i)=>{{if(pt[2]<0.3)return;ctx.fillStyle='#ffffff';ctx.beginPath();ctx.arc(pt[0]*w,pt[1]*h,Math.max(3,w/180),0,Math.PI*2);ctx.fill();}});}}
-  function loop(){{draw();if(!video.paused&&!video.ended)requestAnimationFrame(loop);}}
-  video.addEventListener('play',()=>requestAnimationFrame(loop));video.addEventListener('seeked',draw);video.addEventListener('timeupdate',draw);video.addEventListener('loadedmetadata',draw);if(toggle)toggle.addEventListener('change',draw);
-  document.querySelectorAll('.jump').forEach(btn=>btn.addEventListener('click',()=>{{video.currentTime=parseFloat(btn.dataset.time)||0;video.play().catch(()=>{{}});video.scrollIntoView({{behavior:'smooth',block:'center'}});}}));
+  function contentRect(){{const r=video.getBoundingClientRect();const vw=video.videoWidth,vh=video.videoHeight;if(!r.width||!r.height||!vw||!vh)return null;const scale=Math.min(r.width/vw,r.height/vh);const rw=vw*scale,rh=vh*scale;return {{cw:r.width,ch:r.height,ox:(r.width-rw)/2,oy:(r.height-rh)/2,rw,rh}};}}
+  function draw(){{const box=contentRect();if(!box)return;const dpr=Math.min(window.devicePixelRatio||1,2);const bw=Math.max(1,Math.round(box.cw*dpr)),bh=Math.max(1,Math.round(box.ch*dpr));if(canvas.width!==bw||canvas.height!==bh){{canvas.width=bw;canvas.height=bh;}}ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,box.cw,box.ch);if(toggle&&!toggle.checked)return;const s=nearest(video.currentTime);if(!s||Math.abs(s.t-video.currentTime)>.12)return;const p=s.pose;if(!Array.isArray(p))return;const dom=hand==='left'?[11,13,15]:[12,14,16];ctx.lineCap='round';const lw=Math.max(2,Math.min(box.rw,box.rh)/180);
+    bones.forEach(([a,b])=>{{if(!p[a]||!p[b]||p[a][2]<0.3||p[b][2]<0.3)return;const x1=box.ox+p[a][0]*box.rw,y1=box.oy+p[a][1]*box.rh,x2=box.ox+p[b][0]*box.rw,y2=box.oy+p[b][1]*box.rh;ctx.lineWidth=lw+2.5;ctx.strokeStyle='rgba(8,18,15,.65)';ctx.beginPath();ctx.moveTo(x1,y1);ctx.lineTo(x2,y2);ctx.stroke();const active=dom.includes(a)&&dom.includes(b);ctx.lineWidth=lw;ctx.strokeStyle=active?'#d7ff64':'#79e4c1';ctx.beginPath();ctx.moveTo(x1,y1);ctx.lineTo(x2,y2);ctx.stroke();}});
+    p.forEach((pt)=>{{if(!pt||pt[2]<0.3)return;const x=box.ox+pt[0]*box.rw,y=box.oy+pt[1]*box.rh,rad=Math.max(2.6,lw*1.2);ctx.fillStyle='rgba(8,18,15,.72)';ctx.beginPath();ctx.arc(x,y,rad+1.2,0,Math.PI*2);ctx.fill();ctx.fillStyle='#ffffff';ctx.beginPath();ctx.arc(x,y,rad,0,Math.PI*2);ctx.fill();}});}}
+  function stopLoop(){{if(rafId){{cancelAnimationFrame(rafId);rafId=0;}}}}
+  function loop(){{rafId=0;draw();if(!video.paused&&!video.ended)rafId=requestAnimationFrame(loop);}}
+  video.addEventListener('play',()=>{{stopLoop();rafId=requestAnimationFrame(loop);}});video.addEventListener('pause',stopLoop);video.addEventListener('ended',stopLoop);video.addEventListener('seeked',draw);video.addEventListener('loadedmetadata',draw);window.addEventListener('resize',draw);if(toggle)toggle.addEventListener('change',draw);
+  document.querySelectorAll('.jump').forEach(btn=>btn.addEventListener('click',()=>{{video.currentTime=parseFloat(btn.dataset.time)||0;video.pause();draw();video.scrollIntoView({{behavior:'smooth',block:'center'}});}}));
 }})();
 </script></body></html>"""
     (session_dir / "report.html").write_text(html, encoding="utf-8")
@@ -403,28 +453,34 @@ def export_package(session_dir, include_video=False):
     if not payload:
         payload = generate_session(session_dir)
     target = session_dir / ("ai_review_full.zip" if include_video else "ai_review_package.zip")
-    with zipfile.ZipFile(target, "w", compression=zipfile.ZIP_DEFLATED) as z:
-        for name in ("coach_brief.txt", "analysis.json", "session.json", "session_meta.json", "tracking.json", "court.json", "ball_candidates.json", "overview.jpg", "gpt_review.json", "gpt_review_raw.txt"):
-            path = session_dir / name
-            if path.is_file():
-                z.write(path, name)
-        for path in sorted(session_dir.glob("strip_s*.jpg")):
-            z.write(path, path.name)
-        analysis = _read_json(session_dir / "analysis.json", {}) or {}
-        phase_names = ("ready", "backswing", "forward", "contact", "extension", "finish")
-        for swing in analysis.get("swings", []):
-            swing_dir = session_dir / str(swing.get("dir") or f"swings/s{int(swing.get('id', 0)):02d}")
-            phases = swing.get("phases") or {}
-            for phase in phase_names:
-                frame = phases.get(phase)
-                if frame is None:
-                    continue
-                path = swing_dir / f"f{int(frame):06d}.jpg"
+    temp = target.with_name(f".{target.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        with zipfile.ZipFile(temp, "w", compression=zipfile.ZIP_DEFLATED) as z:
+            for name in ("coach_brief.txt", "analysis.json", "session.json", "session_meta.json", "tracking.json", "court.json", "court_calibration.json", "footwork.json", "ball_candidates.json", "overview.jpg", "gpt_review.json", "gpt_review_raw.txt"):
+                path = session_dir / name
                 if path.is_file():
-                    arc = f"keyframes/s{int(swing.get('id', 0)):02d}_{phase}_f{int(frame):06d}.jpg"
-                    z.write(path, arc)
-        if include_video:
-            video = find_video(session_dir)
-            if video:
-                z.write(video, video.name)
+                    ctype = zipfile.ZIP_STORED if path.suffix.lower() in (".jpg", ".jpeg", ".png") else zipfile.ZIP_DEFLATED
+                    z.write(path, name, compress_type=ctype)
+            for path in sorted(session_dir.glob("strip_s*.jpg")):
+                z.write(path, path.name, compress_type=zipfile.ZIP_STORED)
+            analysis = _read_json(session_dir / "analysis.json", {}) or {}
+            phase_names = ("ready", "backswing", "forward", "contact", "extension", "finish")
+            for swing in analysis.get("swings", []):
+                swing_dir = session_dir / str(swing.get("dir") or f"swings/s{int(swing.get('id', 0)):02d}")
+                phases = swing.get("phases") or {}
+                for phase in phase_names:
+                    frame = phases.get(phase)
+                    if frame is None:
+                        continue
+                    path = swing_dir / f"f{int(frame):06d}.jpg"
+                    if path.is_file():
+                        arc = f"keyframes/s{int(swing.get('id', 0)):02d}_{phase}_f{int(frame):06d}.jpg"
+                        z.write(path, arc, compress_type=zipfile.ZIP_STORED)
+            if include_video:
+                video = find_video(session_dir)
+                if video:
+                    z.write(video, video.name, compress_type=zipfile.ZIP_STORED)
+        os.replace(temp, target)
+    finally:
+        temp.unlink(missing_ok=True)
     return target

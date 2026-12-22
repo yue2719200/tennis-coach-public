@@ -10,7 +10,9 @@ from datetime import datetime
 import math
 from statistics import median
 
-VERSION = "0.8.1"
+import app_version
+
+VERSION = app_version.APP_VERSION
 
 STROKE_LABELS = {
     "random": "随机混合",
@@ -284,10 +286,32 @@ def _fmt(value, digits=1):
     return "—" if value is None else f"{value:.{digits}f}"
 
 
-def _dimension(key, status, value, unit, evidence, target, note="", confidence="medium", stroke="forehand"):
+def _clamp(value, lo, hi):
+    return max(lo, min(hi, float(value)))
+
+
+def _lerp_score(value, bad, threshold, ideal, min_score=44.0, thresh_score=74.0, max_score=95.0):
+    """Piecewise-linear continuous sub-score mapping bad -> threshold -> ideal."""
+    if value is None:
+        return None
+    v = float(value)
+    if ideal >= threshold:
+        if v >= threshold:
+            span = max(ideal - threshold, 1e-6)
+            return round(_clamp(thresh_score + (v - threshold) / span * (max_score - thresh_score), thresh_score, max_score), 1)
+        span = max(threshold - bad, 1e-6)
+        return round(_clamp(thresh_score - (threshold - v) / span * (thresh_score - min_score), min_score, thresh_score), 1)
+    if v <= threshold:
+        span = max(threshold - ideal, 1e-6)
+        return round(_clamp(thresh_score + (threshold - v) / span * (max_score - thresh_score), thresh_score, max_score), 1)
+    span = max(bad - threshold, 1e-6)
+    return round(_clamp(thresh_score - (v - threshold) / span * (thresh_score - min_score), min_score, thresh_score), 1)
+
+
+def _dimension(key, status, value, unit, evidence, target, note="", confidence="medium", stroke="forehand", subscore=None):
     label, meaning = DIMENSION_META[key]
     label = STROKE_DIMENSION_LABELS.get(_stroke_family(stroke), {}).get(key, label)
-    return {
+    item = {
         "key": key,
         "label": label,
         "meaning": meaning,
@@ -299,6 +323,9 @@ def _dimension(key, status, value, unit, evidence, target, note="", confidence="
         "note": note,
         "confidence": confidence,
     }
+    if subscore is not None:
+        item["subscore"] = round(float(subscore), 1)
+    return item
 
 
 def _stroke_label(stroke):
@@ -523,6 +550,7 @@ def build_coaching(analysis, meta=None):
     separation = _avg(_values(metrics, "hip_shoulder_separation_max"))
     shoulder = _avg(_values(metrics, "shoulder_rotation_range"))
     reach = _avg(_values(metrics, "contact_side_reach"))
+    body_distance = _avg(_values(metrics, "contact_body_distance"))
     contact_height = _avg(_values(metrics, "contact_height"))
     finish = _avg(_values(metrics, "finish_height"))
     lean = _avg(_values(metrics, "trunk_lean_deg"))
@@ -533,28 +561,39 @@ def build_coaching(analysis, meta=None):
     dimensions = []
     if valid_count:
         stance_watch = knee is not None and (knee > 150 or knee < 95)
+        if knee is None:
+            stance_sub = None
+        elif knee >= 122:
+            stance_sub = _lerp_score(knee, bad=174.0, threshold=150.0, ideal=122.0)
+        else:
+            stance_sub = _lerp_score(knee, bad=75.0, threshold=95.0, ideal=122.0)
         dimensions.append(_dimension(
             "stance", "watch" if stance_watch else "good", knee, "°",
             f"击球前持拍侧最小膝角约 {_fmt(knee, 0)}°（另一侧约 {_fmt(knee_other, 0)}°）",
             "先主动屈膝下沉，再蹬伸击球" if stance_watch else "保持当前的屈膝蓄力",
             "角度越大表示膝关节越直；单机位估算仅适合同机位趋势对比。",
-            stroke=stroke,
+            stroke=stroke, subscore=stance_sub,
         ))
 
         rotation_watch = ((separation is not None and separation < 15)
                           or (shoulder is not None and shoulder < 30))
+        sep_sub = _lerp_score(separation, bad=4.0, threshold=15.0, ideal=32.0)
+        sh_sub = _lerp_score(shoulder, bad=10.0, threshold=30.0, ideal=72.0)
+        rot_parts = [v for v in (sep_sub, sh_sub) if v is not None]
+        rot_sub = round(min(rot_parts) * 0.6 + (sum(rot_parts) / len(rot_parts)) * 0.4, 1) if rot_parts else None
         dimensions.append(_dimension(
             "rotation", "watch" if rotation_watch else "good", separation, "°",
             f"髋肩最大分离约 {_fmt(separation, 0)}°，肩线转动范围约 {_fmt(shoulder, 0)}°",
             "引拍时让肩转得比髋更多，击球时再顺次转回" if rotation_watch else "保持转肩带动引拍",
             "单机位对旋转角度较敏感，需结合视频确认。",
-            stroke=stroke,
+            stroke=stroke, subscore=rot_sub,
         ))
 
         if stroke_family == "serve":
             contact_watch = contact_height is not None and contact_height < 1.25
             contact_value = contact_height
             contact_unit = "相对肩高"
+            contact_sub = _lerp_score(contact_height, bad=0.80, threshold=1.25, ideal=1.65)
             contact_evidence = (
                 f"发球击球时持拍手相对肩高约 {_fmt(contact_height, 2)}（肩=1），"
                 f"持拍手侧向伸展约 {_fmt(reach, 2)}"
@@ -564,13 +603,41 @@ def build_coaching(analysis, meta=None):
                 if contact_watch else "保持向上伸展的高点击球"
             )
             contact_note = "发球高度按肩高归一化；单机位估算受机位和抛球位置影响，需结合画面确认。"
+        elif stroke_family == "backhand":
+            if body_distance is not None:
+                contact_value = body_distance
+                contact_threshold = 0.55
+                contact_watch = body_distance < contact_threshold
+                contact_sub = _lerp_score(body_distance, bad=0.20, threshold=contact_threshold, ideal=1.10)
+                contact_evidence = (
+                    f"反手击球时持拍手离躯干中线水平距离约 {_fmt(body_distance, 2)} 倍肩宽，"
+                    f"击球高度约 {_fmt(contact_height, 2)}（髋=0、肩=1）"
+                )
+            else:
+                abs_reach = round(abs(reach), 2) if reach is not None else None
+                contact_value = abs_reach
+                contact_threshold = 0.50
+                contact_watch = abs_reach is not None and abs_reach < contact_threshold
+                contact_sub = _lerp_score(abs_reach, bad=0.15, threshold=contact_threshold, ideal=0.95)
+                contact_evidence = (
+                    f"反手击球时持拍手相对身体侧向伸展幅度约 {_fmt(abs_reach, 2)}，"
+                    f"击球高度约 {_fmt(contact_height, 2)}（髋=0、肩=1）"
+                )
+            contact_unit = "身体比例"
+            contact_target = (
+                "把反手击球点放到身体前侧，给手臂留出一臂空间"
+                if contact_watch else "保持击球点与身体之间的空间"
+            )
+            contact_note = "反手按离身距离/绝对伸展幅度评估，避免跨身击球方向导致误报；低球不等同于错误。"
         else:
-            reach_threshold = 0.50 if stroke_family == "backhand" else 0.55
+            reach_threshold = 0.55
             contact_watch = reach is not None and reach < reach_threshold
             contact_value = reach
             contact_unit = "身体比例"
+            contact_sub = _lerp_score(reach, bad=0.20, threshold=reach_threshold, ideal=0.95)
+            extra_dist = f"，离身水平距约 {_fmt(body_distance, 2)}" if body_distance is not None else ""
             contact_evidence = (
-                f"击球时持拍手相对身体侧向伸展约 {_fmt(reach, 2)}，"
+                f"击球时持拍手相对身体侧向伸展约 {_fmt(reach, 2)}{extra_dist}，"
                 f"击球高度约 {_fmt(contact_height, 2)}（髋=0、肩=1）"
             )
             contact_target = (
@@ -580,34 +647,42 @@ def build_coaching(analysis, meta=None):
             contact_note = "伸展值越大表示击球点离身体越远；低球不等同于错误。"
         dimensions.append(_dimension(
             "contact", "watch" if contact_watch else "good", contact_value, contact_unit,
-            contact_evidence, contact_target, contact_note, stroke=stroke,
+            contact_evidence, contact_target, contact_note, stroke=stroke, subscore=contact_sub,
         ))
 
-        finish_watch = ((finish is not None and finish < 0) or (lean is not None and lean > 18))
+        lean_limit = 32.0 if stroke_family == "serve" else 18.0
+        finish_watch = ((finish is not None and finish < 0) or (lean is not None and lean > lean_limit))
+        fin_sub = _lerp_score(finish, bad=-0.35, threshold=0.0, ideal=0.45)
+        lean_sub = _lerp_score(lean, bad=lean_limit + 16.0, threshold=lean_limit, ideal=max(4.0, lean_limit - 12.0))
+        fin_parts = [v for v in (fin_sub, lean_sub) if v is not None]
+        finish_sub = round(min(fin_parts) * 0.6 + (sum(fin_parts) / len(fin_parts)) * 0.4, 1) if fin_parts else None
         dimensions.append(_dimension(
             "finish", "watch" if finish_watch else "good", finish, "相对肩高",
             f"随挥拍头最高点相对肩高约 {_fmt(finish, 2)}，击球时躯干倾角约 {_fmt(lean, 0)}°",
             "随挥后让拍头自然收高，保持身体平衡" if finish_watch else "保持完整随挥和平衡",
-            "随挥高度为相对估算，不用于判断击球质量或球速。",
-            stroke=stroke,
+            "发球允许更大的自然侧倾（阈值 32°）；随挥高度为相对估算，不用于判断球速。"
+            if stroke_family == "serve" else "随挥高度为相对估算，不用于判断击球质量或球速。",
+            stroke=stroke, subscore=finish_sub,
         ))
 
         head_watch = head is not None and head > 0.25
+        head_sub = _lerp_score(head, bad=0.50, threshold=0.25, ideal=0.06)
         dimensions.append(_dimension(
             "head", "watch" if head_watch else "good", head, "躯干长度",
             f"击球前后头部移动约 {_fmt(head, 2)} 个躯干长度",
             "击球瞬间保持头部稳定，击球后再抬头看落点" if head_watch else "保持击球时的头部稳定",
-            stroke=stroke,
+            stroke=stroke, subscore=head_sub,
         ))
 
         rhythm_watch = rhythm is not None and rhythm < 0.16
+        rhythm_sub = _lerp_score(rhythm, bad=0.05, threshold=0.16, ideal=0.30, min_score=56.0, thresh_score=76.0, max_score=92.0)
         dimensions.append(_dimension(
             "rhythm", "info" if rhythm_watch else "good", rhythm, "秒",
             f"引拍结束到估计触球约 {_fmt(rhythm, 2)} 秒",
             "来球落地前完成转肩准备，给引拍留出时间" if rhythm_watch else "保持当前引拍节奏",
-            "腕速与声音只用于估计触球时刻，这一项可信度较低。",
+            "腕速与声音只用于估计触球时刻，这一项可信度较低（在总分中权重减半）。",
             confidence="low",
-            stroke=stroke,
+            stroke=stroke, subscore=rhythm_sub,
         ))
     else:
         for key in DIMENSION_META:
@@ -620,7 +695,12 @@ def build_coaching(analysis, meta=None):
     def ids_for(key, predicate):
         return [s["id"] for s in valid if predicate(s.get("metrics") or {})]
 
-    reach_threshold = 0.50 if stroke_family == "backhand" else 0.55
+    def _backhand_contact_watch(m):
+        if _finite(m.get("contact_body_distance")):
+            return float(m["contact_body_distance"]) < 0.55
+        return _finite(m.get("contact_side_reach")) and abs(float(m["contact_side_reach"])) < 0.50
+
+    lean_limit = 32.0 if stroke_family == "serve" else 18.0
     related = {
         "stance": ids_for("stance", lambda m: _finite(m.get("knee_min_hitting_side")) and (float(m["knee_min_hitting_side"]) > 150 or float(m["knee_min_hitting_side"]) < 95)),
         "rotation": ids_for("rotation", lambda m: ((_finite(m.get("hip_shoulder_separation_max")) and float(m["hip_shoulder_separation_max"]) < 15) or (_finite(m.get("shoulder_rotation_range")) and float(m["shoulder_rotation_range"]) < 30))),
@@ -628,9 +708,10 @@ def build_coaching(analysis, meta=None):
             "contact",
             (lambda m: _finite(m.get("contact_height")) and float(m["contact_height"]) < 1.25)
             if stroke_family == "serve"
-            else (lambda m: _finite(m.get("contact_side_reach")) and float(m["contact_side_reach"]) < reach_threshold),
+            else (_backhand_contact_watch if stroke_family == "backhand"
+                  else (lambda m: _finite(m.get("contact_side_reach")) and float(m["contact_side_reach"]) < 0.55)),
         ),
-        "finish": ids_for("finish", lambda m: ((_finite(m.get("finish_height")) and float(m["finish_height"]) < 0) or (_finite(m.get("trunk_lean_deg")) and float(m["trunk_lean_deg"]) > 18))),
+        "finish": ids_for("finish", lambda m: ((_finite(m.get("finish_height")) and float(m["finish_height"]) < 0) or (_finite(m.get("trunk_lean_deg")) and float(m["trunk_lean_deg"]) > lean_limit))),
         "head": ids_for("head", lambda m: _finite(m.get("head_movement")) and float(m["head_movement"]) > 0.25),
         "rhythm": ids_for("rhythm", lambda m: _finite(m.get("backswing_to_contact_s")) and float(m["backswing_to_contact_s"]) < 0.16),
     }
@@ -699,8 +780,21 @@ def build_coaching(analysis, meta=None):
         strengths.append({"title": "已获得可用的动作数据", "evidence": f"本次有 {valid_count} 个挥拍完成精细分析，可继续积累同机位样本。"})
 
     if valid_count:
-        scores = [86 if d["status"] == "good" else 58 for d in dimensions if d["status"] in ("good", "watch")]
-        score = round(sum(scores) / len(scores)) if scores else None
+        weighted_sum = 0.0
+        weight_total = 0.0
+        for dim in dimensions:
+            sub = dim.get("subscore")
+            if sub is None:
+                if dim["status"] == "good":
+                    sub = 84.0
+                elif dim["status"] == "watch":
+                    sub = 58.0
+                else:
+                    continue
+            weight = 0.5 if dim["key"] == "rhythm" else 1.0
+            weighted_sum += float(sub) * weight
+            weight_total += weight
+        score = round(weighted_sum / weight_total) if weight_total > 0 else None
     else:
         score = None
 
@@ -772,11 +866,15 @@ def build_coaching(analysis, meta=None):
     hand_label = {"left": "左手", "right": "右手"}.get(hand, "自动判断")
     scene = _scene((meta or {}).get("scene"))
     scene_label = SCENE_LABELS[scene]
+    train_day = meta.get("training_date") or str(created_at)[:10]
+    date_line = (
+        f"训练日期：{train_day}（分析于 {created_at[:10]}）"
+        if train_day != created_at[:10] else f"训练日期：{train_day}"
+    )
     brief_lines = [
         "网球训练自动复盘摘要",
         f"文件：{video_name}",
-        f"日期：{created_at[:10]}",
-        f"训练日期：{meta.get('training_date') or str(meta.get('created_at',''))[:10]}",
+        date_line,
         f"训练场景：{scene_label}",
         f"击球类型：{stroke_label}（{'用户指定' if stroke_source == 'user' else '自动识别'}，需结合画面复核）",
         f"持拍手：{hand_label}",
@@ -827,6 +925,8 @@ def build_coaching(analysis, meta=None):
             "hip_shoulder_separation_max": m.get("hip_shoulder_separation_max"),
             "shoulder_rotation_range": m.get("shoulder_rotation_range"),
             "contact_side_reach": m.get("contact_side_reach"),
+            "contact_body_distance": m.get("contact_body_distance"),
+            "contact_height": m.get("contact_height"),
             "finish_height": m.get("finish_height"),
             "trunk_lean_deg": m.get("trunk_lean_deg"),
             "head_movement": m.get("head_movement"),

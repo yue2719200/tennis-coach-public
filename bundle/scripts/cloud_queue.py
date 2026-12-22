@@ -14,8 +14,9 @@ import zipfile
 PROTOCOL_VERSION = 1
 VIDEO_SUFFIXES = (".mp4", ".mov", ".avi", ".mkv", ".m4v", ".webm")
 RUNTIME_SCRIPTS = (
-    "analyze_video.py", "image_files.py", "coaching.py", "coach_report.py",
-    "footwork.py", "cloud_coach.py", "cloud_queue.py", "cloud_worker.py",
+    "app_version.py", "analyze_video.py", "image_files.py", "coaching.py",
+    "coach_report.py", "footwork.py", "cloud_coach.py", "cloud_queue.py",
+    "cloud_worker.py", "gpt_coach.py", "playback.py",
 )
 
 
@@ -75,28 +76,55 @@ def _copy_if_changed(source, target):
 
 
 def prepare_runtime(cloud_root, bundle_dir):
-    """Place a small portable worker + pose model beside the queue for Colab."""
+    """Place a small portable worker + pose model beside the queue for Colab (manifest-cached)."""
     bundle_dir = Path(bundle_dir).resolve()
     runtime = ensure_layout(cloud_root) / "runtime"
     scripts = runtime / "scripts"
     scripts.mkdir(parents=True, exist_ok=True)
+    manifest_path = runtime / "manifest.json"
+    existing_manifest = _read_json(manifest_path, {}) or {}
+    existing_files = existing_manifest.get("files") if isinstance(existing_manifest.get("files"), dict) else {}
+    new_files = {}
+
+    def sync_file(source, rel_key, target):
+        src_hash = _sha256(source)
+        src_size = source.stat().st_size
+        new_files[rel_key] = {"sha256": src_hash, "size": src_size}
+        cached = existing_files.get(rel_key)
+        if (
+            isinstance(cached, dict)
+            and cached.get("sha256") == src_hash
+            and target.is_file()
+            and target.stat().st_size == src_size
+        ):
+            return
+        _copy_if_changed(source, target)
+
     for name in RUNTIME_SCRIPTS:
         source = bundle_dir / "scripts" / name
         if not source.is_file():
             raise FileNotFoundError(f"云端运行时缺少脚本：{name}")
-        _copy_if_changed(source, scripts / name)
+        sync_file(source, f"scripts/{name}", scripts / name)
+    version_file = bundle_dir / "VERSION"
+    if version_file.is_file():
+        sync_file(version_file, "VERSION", runtime / "VERSION")
     model = bundle_dir / "assets" / "pose_landmarker_full.task"
     if not model.is_file():
         raise FileNotFoundError("云端运行时缺少姿态模型 pose_landmarker_full.task。")
-    _copy_if_changed(model, runtime / "assets" / model.name)
+    sync_file(model, f"assets/{model.name}", runtime / "assets" / model.name)
     requirements = bundle_dir / "requirements-cloud.txt"
     if not requirements.is_file():
         raise FileNotFoundError("云端运行时缺少 requirements-cloud.txt。")
-    _copy_if_changed(requirements, runtime / "requirements-cloud.txt")
+    sync_file(requirements, "requirements-cloud.txt", runtime / "requirements-cloud.txt")
+    if new_files != existing_files:
+        _write_json(manifest_path, {"protocol": PROTOCOL_VERSION, "files": new_files})
     return runtime
 
 
 def _court_corners(session_dir):
+    calib = _read_json(Path(session_dir) / "court_calibration.json")
+    if isinstance(calib, dict) and isinstance(calib.get("corners"), list) and len(calib["corners"]) == 4:
+        return calib["corners"]
     rows = _read_json(Path(session_dir) / "court.json", [])
     if isinstance(rows, list):
         for row in rows:
@@ -135,13 +163,18 @@ def queue_status(cloud_root, job_id):
     outbox = cloud_root / "outbox" / job_id
     result = _read_json(outbox / "result.json")
     if isinstance(result, dict):
+        zip_file = outbox / "result.zip"
+        expected_size = result.get("zip_size")
+        zip_ready = zip_file.is_file() and (
+            not isinstance(expected_size, int) or expected_size <= 0 or zip_file.stat().st_size == expected_size
+        )
         return {
             "job_id": job_id,
-            "status": "done",
-            "stage": "done",
-            "progress": 1.0,
+            "status": "done" if zip_ready else "working",
+            "stage": "done" if zip_ready else "syncing",
+            "progress": 1.0 if zip_ready else 0.98,
             "completed_at": result.get("completed_at"),
-            "has_result": (outbox / "result.zip").is_file(),
+            "has_result": zip_ready,
             "footwork": bool(result.get("footwork")),
             "ai_coach": bool(result.get("ai_coach")),
             "error": result.get("ai_error"),
@@ -242,9 +275,8 @@ def _safe_extract(archive, destination):
     destination = Path(destination).resolve()
     total = 0
     count = 0
+    limit = 1024 ** 3
     with zipfile.ZipFile(archive) as bundle:
-        if bundle.testzip() is not None:
-            raise ValueError("云端结果压缩包校验失败。")
         for info in bundle.infolist():
             name = info.filename.replace("\\", "/")
             if not name or name.endswith("/"):
@@ -252,20 +284,26 @@ def _safe_extract(archive, destination):
             parts = Path(name).parts
             if name.startswith("/") or any(part in ("..", "") for part in parts) or ":" in name:
                 raise ValueError("云端结果包含非法路径。")
-            if parts[0] == "source" or parts[0] == ".inbox":
+            if parts[0].startswith("source.") or parts[0] in ("source", ".inbox"):
                 continue
             target = (destination / name).resolve()
             try:
                 target.relative_to(destination)
             except ValueError as exc:
                 raise ValueError("云端结果路径越界。") from exc
-            total += info.file_size
             count += 1
-            if total > 1024 ** 3 or count > 5000:
-                raise ValueError("云端结果包过大。")
+            if count > 5000:
+                raise ValueError("云端结果包文件过多。")
             target.parent.mkdir(parents=True, exist_ok=True)
-            with bundle.open(info) as source, open(target, "wb") as stream:
-                shutil.copyfileobj(source, stream, 1024 * 1024)
+            try:
+                with bundle.open(info) as source, open(target, "wb") as stream:
+                    while chunk := source.read(1024 * 1024):
+                        total += len(chunk)
+                        if total > limit:
+                            raise ValueError("云端结果包解压后超出大小限制。")
+                        stream.write(chunk)
+            except zipfile.BadZipFile as exc:
+                raise ValueError("云端结果压缩包校验失败。") from exc
     return destination
 
 
@@ -319,6 +357,12 @@ def import_result(session_dir, cloud_root):
     archive = outbox / "result.zip"
     if not archive.is_file():
         raise ValueError("云端结果压缩包不存在。")
+    expected_size = result.get("zip_size")
+    if isinstance(expected_size, int) and expected_size > 0 and archive.stat().st_size != expected_size:
+        raise ValueError("云端结果压缩包仍在同步，请稍后重试导入。")
+    expected_sha = result.get("zip_sha256")
+    if isinstance(expected_sha, str) and expected_sha and _sha256(archive) != expected_sha:
+        raise ValueError("云端结果压缩包校验不通过，请等待 Drive 同步完成或重新处理。")
     staging = session_dir.parent / f".cloud-import-{job_id}-{uuid.uuid4().hex}"
     staging.mkdir(parents=True)
     try:

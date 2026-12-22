@@ -35,7 +35,7 @@ def convert(source, progress):
             for line in proc.stdout:
                 key, _, value = line.strip().partition("=")
                 if seconds > 0 and key == "out_time_us" and value.isdigit():
-                    progress(int(value) / 1e6 / seconds)
+                    progress(min(1.0, max(0.0, int(value) / 1e6 / seconds)))
             if proc.wait():
                 raise ValueError("兼容转码失败，请检查磁盘余量、目录写入权限和原片完整性。")
         if duration(temp) <= 0:

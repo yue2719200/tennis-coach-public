@@ -117,8 +117,19 @@ def _read_json(path, default=None):
         return default
 
 
-def _write_json(path, data):
-    Path(path).write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+def _write_json(path, data, compact=False):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = path.with_name(f".{path.name}.{os.getpid()}.{id(data)}.tmp")
+    text = (
+        json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+        if compact else json.dumps(data, ensure_ascii=False, indent=2)
+    )
+    try:
+        temp.write_text(text, encoding="utf-8")
+        os.replace(temp, path)
+    finally:
+        temp.unlink(missing_ok=True)
 
 
 def _number(value, fallback=None):
@@ -143,21 +154,51 @@ def _strings(value, limit=6):
 
 
 def _extract_json(text):
-    text = str(text or "").strip()
-    if not text:
+    raw = str(text or "").strip()
+    if not raw:
         raise ValueError("请粘贴 GPT 返回的 JSON，或选择 JSON 文件。")
-    text = re.sub(r"^```(?:json)?\s*", "", text, flags=re.I)
-    text = re.sub(r"\s*```$", "", text)
-    try:
-        parsed = json.loads(text)
-    except ValueError:
-        start, end = text.find("{"), text.rfind("}")
-        if start < 0 or end <= start:
-            raise ValueError("没有找到有效的 JSON 对象。请让 GPT 按分析包里的 response_schema.json 输出。")
+    candidates = []
+    # 1. Fenced JSON code blocks first (prefer longest valid object)
+    for match in re.finditer(r"```(?:json)?\s*([\s\S]*?)```", raw, flags=re.I):
+        block = match.group(1).strip()
+        if block:
+            candidates.append(block)
+    stripped = re.sub(r"^```(?:json)?\s*", "", raw, flags=re.I)
+    stripped = re.sub(r"\s*```$", "", stripped).strip()
+    candidates.append(stripped)
+    for candidate in candidates:
         try:
-            parsed = json.loads(text[start:end + 1])
-        except ValueError as exc:
-            raise ValueError(f"GPT 返回的 JSON 格式不完整：{exc}") from exc
+            parsed = json.loads(candidate)
+            if isinstance(parsed, dict):
+                return parsed
+        except ValueError:
+            pass
+    # 2. Scan for balanced JSON objects via raw_decode (handles prose with braces)
+    decoder = json.JSONDecoder()
+    best = None
+    best_len = -1
+    idx = 0
+    while idx < len(raw):
+        pos = raw.find("{", idx)
+        if pos < 0:
+            break
+        try:
+            obj, end = decoder.raw_decode(raw, pos)
+            if isinstance(obj, dict) and (end - pos) > best_len:
+                best = obj
+                best_len = end - pos
+            idx = max(pos + 1, end)
+        except ValueError:
+            idx = pos + 1
+    if best is not None:
+        return best
+    start, end = stripped.find("{"), stripped.rfind("}")
+    if start < 0 or end <= start:
+        raise ValueError("没有找到有效的 JSON 对象。请让 GPT 按分析包里的 response_schema.json 输出。")
+    try:
+        parsed = json.loads(stripped[start:end + 1])
+    except ValueError as exc:
+        raise ValueError(f"GPT 返回的 JSON 格式不完整：{exc}") from exc
     if not isinstance(parsed, dict):
         raise ValueError("GPT 复盘结果必须是一个 JSON 对象。")
     return parsed
@@ -270,13 +311,26 @@ def select_swings(rows, max_clips=MAX_CLIPS):
     for row in chain_good[:2]:
         add(row, "动力链峰值顺接较好")
 
+    # Ensure mixed sessions represent each present stroke family when slots remain
+    if len(selected) < max_clips:
+        seen_families = {coaching._stroke_family(item.get("guess")) for item in selected.values()}
+        for family in ("forehand", "backhand", "serve"):
+            if family in seen_families or len(selected) >= max_clips:
+                continue
+            fam_rows = [row for row in ranked_desc() if coaching._stroke_family(row.get("guess")) == family and row["id"] not in selected]
+            if fam_rows:
+                add(fam_rows[0], f"覆盖 {fam_rows[0]['label']} 样本")
+                seen_families.add(family)
+
     if len(selected) < max_clips and candidates:
-        ordered = sorted(candidates, key=lambda row: row["time_s"])
-        needed = min(max_clips, len(ordered))
-        if needed <= 1:
-            picks = ordered
+        remaining_pool = [row for row in sorted(candidates, key=lambda row: row["time_s"]) if row["id"] not in selected]
+        needed = min(max_clips - len(selected), len(remaining_pool))
+        if needed == 1:
+            picks = [remaining_pool[len(remaining_pool) // 2]]
+        elif needed > 1:
+            picks = [remaining_pool[round(index * (len(remaining_pool) - 1) / (needed - 1))] for index in range(needed)]
         else:
-            picks = [ordered[round(index * (len(ordered) - 1) / (needed - 1))] for index in range(needed)]
+            picks = []
         for row in picks:
             add(row, "均匀覆盖整场训练")
     if len(selected) < min(max_clips, len(candidates)):
@@ -310,6 +364,84 @@ def _run_ffmpeg(cmd, timeout=180):
         raise ValueError("视频片段生成失败：" + (detail or "FFmpeg 返回错误"))
 
 
+def _has_audio_stream(ffmpeg, source):
+    try:
+        completed = subprocess.run(
+            [ffmpeg, "-nostdin", "-v", "error", "-i", str(source), "-map", "0:a:0", "-t", "0.02", "-f", "null", "-"],
+            capture_output=True, creationflags=CREATE_NO_WINDOW, timeout=15,
+        )
+        return completed.returncode == 0
+    except Exception:
+        return False
+
+
+def _build_clips_single_pass(ffmpeg, source, selected, normal_path, slow_path, progress=None):
+    """Render both 1.0x and 0.5x concatenated clips in one FFmpeg filter_complex pass (no double encode)."""
+    has_audio = _has_audio_stream(ffmpeg, source)
+    cmd = [ffmpeg, "-nostdin", "-v", "error", "-y"]
+    if progress is not None:
+        cmd += ["-progress", "pipe:1"]
+    total_dur = 0.0
+    for item in selected:
+        start = max(0.0, float(item["clip_start_s"]))
+        dur = max(0.2, float(item["clip_end_s"]) - start)
+        total_dur += dur
+        cmd += ["-ss", f"{start:.3f}", "-t", f"{dur:.3f}", "-i", str(source)]
+    n = len(selected)
+    filters = []
+    scale = "scale=w='min(iw,1280)':h='min(ih,1280)':force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1,fps=30,setpts=PTS-STARTPTS"
+    concat_inputs = []
+    for i in range(n):
+        filters.append(f"[{i}:v:0]{scale}[v{i}]")
+        if has_audio:
+            filters.append(f"[{i}:a:0]aresample=48000,aformat=channel_layouts=stereo,asetpts=PTS-STARTPTS[a{i}]")
+            concat_inputs.append(f"[v{i}][a{i}]")
+        else:
+            concat_inputs.append(f"[v{i}]")
+    if has_audio:
+        filters.append(f"{''.join(concat_inputs)}concat=n={n}:v=1:a=1[vc][ac]")
+    else:
+        filters.append(f"{''.join(concat_inputs)}concat=n={n}:v=1:a=0[vc]")
+    filters.append("[vc]split=2[vnorm][vslow0]")
+    filters.append("[vslow0]setpts=2.0*PTS[vslow]")
+    cmd += ["-filter_complex", ";".join(filters)]
+    # Output 1: 1.0x normal speed (with audio if present)
+    cmd += ["-map", "[vnorm]"]
+    if has_audio:
+        cmd += ["-map", "[ac]", "-c:a", "aac", "-b:a", "128k"]
+    else:
+        cmd += ["-an"]
+    cmd += [
+        "-c:v", "libx264", "-threads", "3", "-preset", "veryfast", "-crf", "22",
+        "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(normal_path),
+    ]
+    # Output 2: 0.5x slow motion directly from decoded frames (no second lossy generation)
+    cmd += [
+        "-map", "[vslow]", "-an",
+        "-c:v", "libx264", "-threads", "3", "-preset", "veryfast", "-crf", "22",
+        "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(slow_path),
+    ]
+    if progress is None:
+        _run_ffmpeg(cmd, timeout=240)
+        return
+    try:
+        with subprocess.Popen(
+            cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            text=True, encoding="utf8", errors="replace",
+            creationflags=CREATE_NO_WINDOW,
+        ) as proc:
+            for line in proc.stdout:
+                key, _, value = line.strip().partition("=")
+                if total_dur > 0 and key == "out_time_us" and value.isdigit():
+                    progress(min(0.95, max(0.0, int(value) / 1e6 / (total_dur * 2.0))))
+            if proc.wait(timeout=240) != 0:
+                raise ValueError("视频片段生成失败：FFmpeg 返回错误")
+    except FileNotFoundError as exc:
+        raise ValueError("找不到随包 FFmpeg，无法生成 GPT 视频片段。") from exc
+    except subprocess.TimeoutExpired as exc:
+        raise ValueError("视频片段生成超时，请缩短原片或稍后重试。") from exc
+
+
 def _cut_segment(ffmpeg, source, target, start, duration):
     cmd = [
         ffmpeg, "-nostdin", "-v", "error", "-y",
@@ -317,9 +449,9 @@ def _cut_segment(ffmpeg, source, target, start, duration):
         "-i", str(source),
         "-t", f"{max(0.2, duration):.3f}",
         "-map", "0:V:0", "-map", "0:a:0?",
-        "-vf", "scale=w='min(iw,1280)':h='min(ih,1280)':force_original_aspect_ratio=decrease:force_divisible_by=2",
-        "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p",
-        "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", str(target),
+        "-vf", "scale=w='min(iw,1280)':h='min(ih,1280)':force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1,fps=30",
+        "-c:v", "libx264", "-threads", "3", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p",
+        "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "128k", "-movflags", "+faststart", str(target),
     ]
     _run_ffmpeg(cmd)
 
@@ -343,7 +475,7 @@ def _make_slow_motion(ffmpeg, source, target):
         ffmpeg, "-nostdin", "-v", "error", "-y", "-i", str(source),
         "-map", "0:V:0", "-an",
         "-vf", "setpts=2.0*PTS",
-        "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p",
+        "-c:v", "libx264", "-threads", "3", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p",
         "-movflags", "+faststart", str(target),
     ])
 
@@ -369,13 +501,16 @@ def save_profile(profile_path, notes):
     return profile
 
 
-def _load_session_rows(records_dir):
+def _load_session_rows(records_dir, deleted_ids=None):
     root = Path(records_dir)
     rows = []
     if not root.is_dir():
         return rows
+    deleted = set(deleted_ids or ())
     for child in root.iterdir():
         if not child.is_dir() or child.name.startswith(".") or child.is_junction() or child.is_symlink():
+            continue
+        if child.name in deleted:
             continue
         payload = _read_json(child / "session.json")
         if not isinstance(payload, dict):
@@ -398,7 +533,12 @@ def _load_session_rows(records_dir):
 
 
 def build_history(records_dir, current_session_id, profile_path=None):
-    rows = _load_session_rows(records_dir)
+    deleted_ids = set()
+    if profile_path:
+        tomb = _read_json(Path(profile_path).parent / "deleted_records.json", {})
+        if isinstance(tomb, dict):
+            deleted_ids = set(tomb.keys())
+    rows = _load_session_rows(records_dir, deleted_ids=deleted_ids)
     current = next((item for item in rows if item["id"] == current_session_id), None)
     current_summary = (current or {}).get("summary") or {}
     current_stroke = str(current_summary.get("stroke") or "")
@@ -501,9 +641,12 @@ def _build_prompt(session_dir, payload, selected, history, source, duration):
     for index, item in enumerate(selected, 1):
         start = item.get("clip_start_s")
         end = item.get("clip_end_s")
+        c_start = item.get("compiled_start_s")
+        c_end = item.get("compiled_end_s")
+        compiled_text = f"，成片 {c_start:.1f}s–{c_end:.1f}s（慢放 {c_start*2:.1f}s–{c_end*2:.1f}s）" if c_start is not None and c_end is not None else ""
         lines.append(
             f"片段 {index:02d}：第 {item['id']} 球，原片触球约 {item['time_s']:.2f}s"
-            f"（片段 {start:.2f}s–{end:.2f}s），动作 {item['label']}，姿态质量 {item['pose_quality']}；"
+            f"（原片 {start:.2f}s–{end:.2f}s{compiled_text}），动作 {item['label']}，姿态质量 {item['pose_quality']}；"
             f"选择原因：{'、'.join(item.get('reasons') or []) or '代表性样本'}"
         )
     dims = notes.get("dimensions") or []
@@ -604,17 +747,19 @@ def _compact_swing(item):
         "guess": item.get("guess"),
         "pose_quality": item.get("pose_quality"),
         "contact_frame": item.get("contact_frame"),
+        "phases": raw.get("phases") or {},
         "metrics": item.get("metrics") or {},
         "power_chain": item.get("power_chain") or {},
         "issues": item.get("issues") or [],
         "reasons": item.get("reasons") or [],
         "clip_start_s": item.get("clip_start_s"),
         "clip_end_s": item.get("clip_end_s"),
-        "raw_frames": raw.get("frames") or [],
+        "compiled_start_s": item.get("compiled_start_s"),
+        "compiled_end_s": item.get("compiled_end_s"),
     }
 
 
-def build_pack(session_dir, records_dir=None, profile_path=None, max_clips=MAX_CLIPS):
+def build_pack(session_dir, records_dir=None, profile_path=None, max_clips=MAX_CLIPS, progress=None):
     session_dir = Path(session_dir)
     analysis = _read_json(session_dir / "analysis.json")
     if not isinstance(analysis, dict):
@@ -658,6 +803,7 @@ def build_pack(session_dir, records_dir=None, profile_path=None, max_clips=MAX_C
     if not selected:
         raise ValueError("没有挑选到可剪辑的挥拍，请检查姿态分析结果。")
     raw_by_id = {row["id"]: row.pop("raw") for row in rows}
+    compiled_cursor = 0.0
     for item in selected:
         raw = raw_by_id.get(item["id"]) or {}
         item["_raw"] = raw
@@ -665,8 +811,12 @@ def build_pack(session_dir, records_dir=None, profile_path=None, max_clips=MAX_C
         clip_end = float(item["time_s"]) + CLIP_POST_S
         if duration > 0:
             clip_end = min(duration, clip_end)
+        clip_dur = max(0.2, clip_end - clip_start)
         item["clip_start_s"] = round(clip_start, 3)
         item["clip_end_s"] = round(clip_end, 3)
+        item["compiled_start_s"] = round(compiled_cursor, 3)
+        compiled_cursor += clip_dur
+        item["compiled_end_s"] = round(compiled_cursor, 3)
     history_profile, recent_rows = build_history(records_dir or session_dir.parent, session_dir.name, profile_path)
     profile = load_profile(profile_path)
     profile.update({
@@ -684,20 +834,9 @@ def build_pack(session_dir, records_dir=None, profile_path=None, max_clips=MAX_C
     pack_dir.mkdir(parents=True)
     try:
         ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
-        segment_dir = temp_root / "segments"
-        segment_dir.mkdir()
-        segments = []
-        for index, item in enumerate(selected):
-            segment = segment_dir / f"seg_{index:02d}.mp4"
-            _cut_segment(
-                ffmpeg, source, segment,
-                item["clip_start_s"], item["clip_end_s"] - item["clip_start_s"],
-            )
-            segments.append(segment)
         normal_path = pack_dir / "01_selected_clips.mp4"
         slow_path = pack_dir / "02_selected_slow.mp4"
-        _concat_segments(ffmpeg, segments, normal_path)
-        _make_slow_motion(ffmpeg, normal_path, slow_path)
+        _build_clips_single_pass(ffmpeg, source, selected, normal_path, slow_path, progress=progress)
         keyframe_count = _copy_keyframes(session_dir, pack_dir, selected)
         overview = session_dir / "overview.jpg"
         if overview.is_file():
@@ -723,6 +862,10 @@ def build_pack(session_dir, records_dir=None, profile_path=None, max_clips=MAX_C
                     "source_time_s": round(item["time_s"], 3),
                     "clip_start_s": item["clip_start_s"],
                     "clip_end_s": item["clip_end_s"],
+                    "compiled_start_s": item["compiled_start_s"],
+                    "compiled_end_s": item["compiled_end_s"],
+                    "slow_start_s": round(item["compiled_start_s"] * 2.0, 3),
+                    "slow_end_s": round(item["compiled_end_s"] * 2.0, 3),
                     "label": item["label"],
                     "reasons": item.get("reasons") or [],
                     "issues": item.get("issues") or [],
@@ -737,11 +880,14 @@ def build_pack(session_dir, records_dir=None, profile_path=None, max_clips=MAX_C
                 for index, item in enumerate(selected)
             ],
         }
-        _write_json(pack_dir / "manifest.json", manifest)
+        _write_json(pack_dir / "manifest.json", manifest, compact=True)
         compact_selected = [_compact_swing(item) for item in selected]
         analysis_data = {
             "version": VERSION,
-            "session": summary,
+            "session_id": summary.get("id") or session_dir.name,
+            "stroke": summary.get("stroke"),
+            "stroke_label": summary.get("stroke_label"),
+            "score": summary.get("score"),
             "dimensions": notes.get("dimensions") or [],
             "issues": notes.get("issues") or [],
             "power_chain": notes.get("power_chain") or {},
@@ -763,14 +909,14 @@ def build_pack(session_dir, records_dir=None, profile_path=None, max_clips=MAX_C
                 for row in rows
             ],
         }
-        _write_json(pack_dir / "analysis_data.json", analysis_data)
+        _write_json(pack_dir / "analysis_data.json", analysis_data, compact=True)
         _write_json(pack_dir / "training_history.json", {
             "current_session_id": session_dir.name,
             "recent_same_stroke": recent_rows,
             "previous_ai_priorities": history_profile.get("previous_ai_priorities") or [],
-        })
-        _write_json(pack_dir / "personal_profile.json", profile)
-        _write_json(pack_dir / "response_schema.json", RESPONSE_SCHEMA)
+        }, compact=True)
+        _write_json(pack_dir / "personal_profile.json", profile, compact=True)
+        _write_json(pack_dir / "response_schema.json", RESPONSE_SCHEMA, compact=True)
         (pack_dir / "gpt_prompt.txt").write_text(prompt, encoding="utf-8")
         (pack_dir / "README.txt").write_text(
             "GPT 深度教练分析包\n\n"
@@ -792,10 +938,21 @@ def build_pack(session_dir, records_dir=None, profile_path=None, max_clips=MAX_C
                 archive.write(path, (Path(PACK_DIR) / relative).as_posix(), compress_type=compression)
         final_dir = session_dir / PACK_DIR
         final_zip = session_dir / PACK_ZIP
+        backup_dir = None
         if final_dir.exists():
-            shutil.rmtree(final_dir)
-        pack_dir.rename(final_dir)
-        zip_path.replace(final_zip)
+            backup_dir = session_dir / f".old-gpt-pack-{os.getpid()}"
+            shutil.rmtree(backup_dir, ignore_errors=True)
+            final_dir.rename(backup_dir)
+        try:
+            pack_dir.rename(final_dir)
+            zip_path.replace(final_zip)
+        except Exception:
+            if backup_dir and backup_dir.exists() and not final_dir.exists():
+                backup_dir.rename(final_dir)
+            raise
+        finally:
+            if backup_dir and backup_dir.exists():
+                shutil.rmtree(backup_dir, ignore_errors=True)
         meta = {
             "version": VERSION,
             "generated_at": manifest["generated_at"],
@@ -830,14 +987,22 @@ def _normalize_timestamps(value):
     items = value if isinstance(value, list) else ([value] if value is not None else [])
     result = []
     for item in items:
-        if isinstance(item, (int, float)):
+        if isinstance(item, (int, float)) and not isinstance(item, bool):
             number = _number(item)
-            if number is not None:
+            if number is not None and number >= 0:
                 result.append(round(number, 3))
             continue
-        match = re.search(r"-?\d+(?:\.\d+)?", str(item or ""))
+        text = str(item or "").strip()
+        mmss = re.search(r"(\d+):(\d{1,2}(?:\.\d+)?)", text)
+        if mmss:
+            seconds = int(mmss.group(1)) * 60.0 + float(mmss.group(2))
+            result.append(round(seconds, 3))
+            continue
+        match = re.search(r"-?\d+(?:\.\d+)?", text)
         if match:
-            result.append(round(float(match.group(0)), 3))
+            val = float(match.group(0))
+            if val >= 0:
+                result.append(round(val, 3))
     return result[:6]
 
 
@@ -896,7 +1061,7 @@ def normalize_review(data, model=""):
         priorities.append({
             "title": title,
             "severity": severity,
-            "ball_ids": _normalize_ball_ids(item.get("ball_ids") or item.get("frames")),
+            "ball_ids": _normalize_ball_ids(item.get("ball_ids")),
             "timestamps": _normalize_timestamps(item.get("timestamps") or item.get("times")),
             "evidence": str(item.get("evidence") or "").strip(),
             "why": str(item.get("why") or item.get("cause") or "").strip(),
