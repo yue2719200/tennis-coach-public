@@ -17,9 +17,11 @@ import {
 import {
   applyActiveRoiToAll, applyBatchTags, batchItem, bindAllRoiEvents, cancelBatch, cancelDraft,
   cancelRunningJob, cancelUpload, clearBatchRoi, clearRoi, configureBatchHooks, dismissBatchResult,
-  handleFiles, removeBatchItem, resetDraftUI, startAnalysis, startBatch, stopJobPolling,
-  switchBatchActive, syncBatchActiveFields, updateBatchHint,
+  handleFiles, importPreparedDrafts, removeBatchItem, resetDraftUI, startAnalysis, startBatch,
+  startPollingExistingJob, stopJobPolling, switchBatchActive, syncBatchActiveFields, updateBatchHint,
 } from "./js/batch.js";
+import { bindCompareEvents, renderCompare } from "./js/compare.js";
+import { bindLanEvents, closeLanModal, configureLanHooks } from "./js/lan.js";
 import { bindCourtEvents, cleanupCourt, drawCourt, initPlayback, loadCourt } from "./court.js";
 
 // Expose shared state on window for browser automation smoke tests (e.g. ui-smoke.cjs)
@@ -306,6 +308,10 @@ function renderDetail({ trackingPending = false } = {}) {
   const empty = $("#videoEmpty");
   const prevBtn = $("#mainPrevFrame");
   const nextBtn = $("#mainNextFrame");
+  const reanalyzeBtn = $("#reanalyzeBtn");
+  const archiveBtn = $("#archiveVideoBtn");
+  if (reanalyzeBtn) reanalyzeBtn.classList.toggle("hidden", !data.has_video);
+  if (archiveBtn) archiveBtn.classList.toggle("hidden", !data.has_video);
   if (data.has_video && data.video_url) {
     video.classList.remove("hidden");
     empty.classList.add("hidden");
@@ -323,16 +329,21 @@ function renderDetail({ trackingPending = false } = {}) {
     if (prevBtn) prevBtn.disabled = true;
     if (nextBtn) nextBtn.disabled = true;
     if ($("#videoTimecode")) $("#videoTimecode").textContent = "00:00.00 / --:--.--";
-    empty.innerHTML = data.legacy
-      ? "这条旧记录没有保存原视频和全片骨骼数据。<br>重新分析一次即可查看骨骼回放。"
-      : "这条记录没有可播放的原视频。仍可查看动作分解图和建议。";
-    $("#videoHint").textContent = "动作分解图仍可查看；新记录会保存原片和全片骨骼回放。";
+    empty.innerHTML = s.source_archived
+      ? "原视频已按你的选择清理以节省磁盘空间。<br>动作分解图、骨骼数据、跑动步法、落点记录和 GPT 复盘均已完整保留。"
+      : (data.legacy
+        ? "这条旧记录没有保存原视频和全片骨骼数据。<br>重新分析一次即可查看骨骼回放。"
+        : "这条记录没有可播放的原视频。仍可查看动作分解图和建议。");
+    $("#videoHint").textContent = s.source_archived
+      ? "原片已归档清理 · 仍可进行双球并排对比与查看动作分解图。"
+      : "动作分解图仍可查看；新记录会保存原片和全片骨骼回放。";
     $("#trackingHint").textContent = "";
   }
   setupVideoOverlay();
   loadCourt(data);
   renderCloudEnhancements(data);
   renderDeepCoach(data, { syncProfile: true });
+  renderCompare(data);
 }
 
 async function openDetail(sessionId) {
@@ -356,7 +367,7 @@ async function openDetail(sessionId) {
   if (gptImportText) gptImportText.value = "";
   const gptImportStatus = $("#gptImportStatus");
   if (gptImportStatus) gptImportStatus.textContent = "";
-  ["#cloudCoachSection", "#footworkSection", "#gptReviewPanel"].forEach((sel) => {
+  ["#cloudCoachSection", "#footworkSection", "#gptReviewPanel", "#compareSection"].forEach((sel) => {
     const el = $(sel);
     if (el) el.classList.add("hidden");
   });
@@ -500,6 +511,125 @@ async function confirmDeleteSession() {
   }
 }
 
+function openReanalyzeModal() {
+  if (!state.detail || !state.detail.has_video) return;
+  const meta = state.detail.meta || {};
+  if ($("#reanalyzeStroke")) $("#reanalyzeStroke").value = meta.stroke_hint || "auto";
+  if ($("#reanalyzeHand")) $("#reanalyzeHand").value = meta.hand || "auto";
+  if ($("#reanalyzeStart")) $("#reanalyzeStart").value = meta.start ? meta.start : "";
+  if ($("#reanalyzeEnd")) $("#reanalyzeEnd").value = meta.end ? meta.end : "";
+  if ($("#reanalyzeMaxSwings")) $("#reanalyzeMaxSwings").value = meta.max_swings || 24;
+  if ($("#reanalyzeForceRescan")) $("#reanalyzeForceRescan").checked = false;
+  $("#reanalyzeModal").classList.remove("hidden");
+}
+
+function closeReanalyzeModal() {
+  $("#reanalyzeModal")?.classList.add("hidden");
+}
+
+async function confirmReanalyze() {
+  const sessionId = state.currentSessionId;
+  if (!sessionId) return;
+  const start = Number($("#reanalyzeStart")?.value || 0);
+  const end = Number($("#reanalyzeEnd")?.value || 0);
+  if (end > 0 && end <= start) {
+    toast("结束时间必须晚于开始时间。", "error");
+    return;
+  }
+  const btn = $("#confirmReanalyzeBtn");
+  btn.disabled = true;
+  btn.textContent = "正在启动…";
+  try {
+    const hand = $("#reanalyzeHand")?.value || "auto";
+    await api(`/api/sessions/${encodeURIComponent(sessionId)}/reanalyze`, {
+      method: "POST",
+      body: {
+        stroke_hint: $("#reanalyzeStroke")?.value || "auto",
+        hand,
+        start,
+        end,
+        max_swings: Number($("#reanalyzeMaxSwings")?.value || 24),
+        force_rescan: Boolean($("#reanalyzeForceRescan")?.checked),
+      },
+    });
+    closeReanalyzeModal();
+    startPollingExistingJob(sessionId, hand, "正在保留标定重新分析…");
+    toast("已保留球场标定并启动重新分析。");
+  } catch (error) {
+    toast(`重新分析失败：${error.message}`, "error");
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "开始重新分析 →";
+  }
+}
+
+function openArchiveVideoModal() {
+  if (!state.detail || !state.detail.has_video) return;
+  const btn = $("#confirmArchiveVideoBtn");
+  if (btn) {
+    btn.disabled = false;
+    btn.textContent = "确认清理原片";
+  }
+  $("#archiveVideoModal")?.classList.remove("hidden");
+}
+
+function closeArchiveVideoModal() {
+  if ($("#confirmArchiveVideoBtn")?.disabled) return;
+  $("#archiveVideoModal")?.classList.add("hidden");
+}
+
+async function confirmArchiveVideo() {
+  const sessionId = state.currentSessionId;
+  if (!sessionId) return;
+  const btn = $("#confirmArchiveVideoBtn");
+  btn.disabled = true;
+  btn.textContent = "正在清理…";
+  const video = $("#detailVideo");
+  if (video) {
+    video.pause();
+    video.removeAttribute("src");
+    video.load();
+  }
+  await new Promise((resolve) => setTimeout(resolve, 180));
+  try {
+    const res = await api(`/api/sessions/${encodeURIComponent(sessionId)}/archive-video`, { method: "POST", body: {} });
+    $("#archiveVideoModal")?.classList.add("hidden");
+    await loadSessions();
+    await openDetail(sessionId);
+    toast(`已清理原视频，释放约 ${res.freed_mb ?? 0} MB，动作分解图与复盘结论已完整保留。`);
+  } catch (error) {
+    btn.disabled = false;
+    btn.textContent = "确认清理原片";
+    toast(`清理失败：${error.message}`, "error");
+  }
+}
+
+async function pickLocalVideos(button) {
+  const old = button.textContent;
+  button.disabled = true;
+  button.textContent = "等待选择文件…";
+  try {
+    const data = await api("/api/pick-videos", { method: "POST", body: {} });
+    const drafts = Array.isArray(data.drafts) ? data.drafts : [];
+    const errors = Array.isArray(data.errors) ? data.errors : [];
+    if (drafts.length) {
+      await importPreparedDrafts(drafts);
+      const zeroCount = drafts.filter((d) => d.zero_copy).length;
+      toast(
+        zeroCount
+          ? `已零拷贝直载 ${drafts.length} 个本地视频，请确认场景后开始分析。`
+          : `已导入 ${drafts.length} 个本地视频，请确认场景后开始分析。`
+      );
+    }
+    if (errors.length) toast(`部分视频导入失败：${errors[0]}`, "error");
+  } catch (error) {
+    toast(`本机直选失败：${error.message}`, "error");
+  } finally {
+    button.disabled = false;
+    button.textContent = old;
+  }
+}
+
 function bindEvents() {
   document.addEventListener("click", (event) => {
     const nav = event.target.closest("[data-nav]");
@@ -543,13 +673,20 @@ function bindEvents() {
   const dropzone = $("#dropzone");
   const fileInput = $("#fileInput");
   dropzone.addEventListener("click", (event) => {
-    if (event.target.closest("#chooseBtn")) return;
+    if (event.target.closest("#chooseBtn, #pickLocalVideoBtn, #openLanUploadBtn")) return;
     fileInput.click();
   });
   dropzone.addEventListener("keydown", (event) => {
     if (event.key === "Enter" || event.key === " ") { event.preventDefault(); fileInput.click(); }
   });
   $("#chooseBtn").addEventListener("click", (event) => { event.stopPropagation(); fileInput.click(); });
+  const pickLocalBtn = $("#pickLocalVideoBtn");
+  if (pickLocalBtn) {
+    pickLocalBtn.addEventListener("click", (event) => {
+      event.stopPropagation();
+      pickLocalVideos(pickLocalBtn);
+    });
+  }
   fileInput.addEventListener("change", () => handleFiles(fileInput.files));
   ["dragenter", "dragover"].forEach((name) => dropzone.addEventListener(name, (event) => {
     event.preventDefault();
@@ -616,6 +753,27 @@ function bindEvents() {
   });
   bindAllRoiEvents();
   bindCourtEvents();
+  bindCompareEvents();
+  bindLanEvents();
+
+  bindClick("#reanalyzeBtn", openReanalyzeModal);
+  bindClick("#reanalyzeCancelBtn", closeReanalyzeModal);
+  bindClick("#confirmReanalyzeBtn", confirmReanalyze);
+  const reanalyzeModal = $("#reanalyzeModal");
+  if (reanalyzeModal) {
+    reanalyzeModal.addEventListener("click", (event) => {
+      if (event.target === reanalyzeModal) closeReanalyzeModal();
+    });
+  }
+  bindClick("#archiveVideoBtn", openArchiveVideoModal);
+  bindClick("#archiveVideoCancelBtn", closeArchiveVideoModal);
+  bindClick("#confirmArchiveVideoBtn", confirmArchiveVideo);
+  const archiveModal = $("#archiveVideoModal");
+  if (archiveModal) {
+    archiveModal.addEventListener("click", (event) => {
+      if (event.target === archiveModal) closeArchiveVideoModal();
+    });
+  }
 
   bindClick("#startAnalysisBtn", startAnalysis);
   bindClick("#openRecordsTop", openRecordsFolder);
@@ -671,13 +829,18 @@ function bindEvents() {
   bindClick("#mainNextFrame", () => stepVideoFrame(1));
 
   document.addEventListener("keydown", (event) => {
+    const anyModalOpen = ["#deleteSessionModal", "#uninstallModal", "#lanModal", "#reanalyzeModal", "#archiveVideoModal"]
+      .some((sel) => $(sel) && !$(sel).classList.contains("hidden"));
     if (event.key === "Escape") {
-      if (!$("#deleteSessionModal").classList.contains("hidden")) closeDeleteModal();
+      if ($("#lanModal") && !$("#lanModal").classList.contains("hidden")) closeLanModal();
+      else if ($("#reanalyzeModal") && !$("#reanalyzeModal").classList.contains("hidden")) closeReanalyzeModal();
+      else if ($("#archiveVideoModal") && !$("#archiveVideoModal").classList.contains("hidden")) closeArchiveVideoModal();
+      else if (!$("#deleteSessionModal").classList.contains("hidden")) closeDeleteModal();
       else if (!$("#uninstallModal").classList.contains("hidden")) closeUninstallModal();
       return;
     }
     if (state.view !== "detail" || !state.detail || !state.detail.has_video) return;
-    if (!$("#deleteSessionModal").classList.contains("hidden") || !$("#uninstallModal").classList.contains("hidden")) return;
+    if (anyModalOpen) return;
     const active = document.activeElement;
     const tag = active ? active.tagName : "";
     if (["INPUT", "TEXTAREA", "SELECT", "BUTTON", "A", "SUMMARY"].includes(tag) || active?.isContentEditable) return;
@@ -764,6 +927,7 @@ function bindEvents() {
 }
 
 configureBatchHooks({ loadSessions, openDetail, showView });
+configureLanHooks({ importPreparedDrafts });
 
 document.addEventListener("DOMContentLoaded", () => {
   bindEvents();

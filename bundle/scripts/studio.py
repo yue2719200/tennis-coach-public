@@ -33,6 +33,7 @@ import footwork
 import insights
 import cloud_queue
 import gpt_coach
+import lan_upload
 
 HERE = Path(__file__).resolve().parent
 APP_DIR = HERE.parent
@@ -43,6 +44,7 @@ DATA_HOME = Path(os.environ.get("TENNIS_COACH_HOME") or (Path(os.environ.get("LO
 CONFIG_PATH = DATA_HOME / "config.json"
 DELETED_RECORDS_PATH = DATA_HOME / "deleted_records.json"
 COACH_PROFILE_PATH = DATA_HOME / "coach_profile.json"
+COURT_PRESETS_PATH = DATA_HOME / "court_presets.json"
 DEFAULT_RECORDS_DIR = DATA_HOME / "Results"
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 LOG = logging.getLogger("tennis_coach")
@@ -249,6 +251,130 @@ def _disk_free_gb(path):
         return round(shutil.disk_usage(str(path)).free / (1024 ** 3), 1)
     except OSError:
         return None
+
+
+def _check_disk_space(target_dir, needed_bytes):
+    """Ensure sufficient disk headroom (at least 2x incoming file or 200 MB) before writing."""
+    try:
+        free = shutil.disk_usage(str(target_dir)).free
+    except OSError:
+        return
+    required = max(int(needed_bytes) * 2, 200 * 1024 * 1024)
+    if free < required:
+        free_mb = round(free / (1024 * 1024))
+        req_mb = round(required / (1024 * 1024))
+        raise ValueError(f"当前记录磁盘剩余空间不足（约 {free_mb} MB，建议至少预留 {req_mb} MB），请清理空间或在设置中更换目录。")
+
+
+def _load_court_presets():
+    with CONFIG_LOCK:
+        raw = _read_json(COURT_PRESETS_PATH, [])
+        if not isinstance(raw, list):
+            return []
+        out = []
+        for item in raw:
+            if isinstance(item, dict) and item.get("id") and item.get("name") and isinstance(item.get("corners"), list) and len(item["corners"]) == 4:
+                out.append(item)
+        return out
+
+
+def _save_court_preset(name, corners, scene="unspecified"):
+    title = str(name or "").strip()[:48]
+    if not title:
+        raise ValueError("请输入机位模板名称（例如：固定底线后方机位）。")
+    valid_corners = court.validate_corners(corners).tolist()
+    if scene not in coaching.SCENE_LABELS:
+        scene = "unspecified"
+    now = datetime.now().isoformat(timespec="seconds")
+    with CONFIG_LOCK:
+        presets = _load_court_presets()
+        existing = next((p for p in presets if p["name"] == title), None)
+        if existing:
+            existing["corners"] = valid_corners
+            existing["scene"] = scene
+            existing["updated_at"] = now
+            saved = existing
+        else:
+            if len(presets) >= 24:
+                raise ValueError("最多保存 24 个机位模板，请先删除不需要的模板。")
+            saved = {
+                "id": uuid.uuid4().hex[:12],
+                "name": title,
+                "scene": scene,
+                "corners": valid_corners,
+                "created_at": now,
+                "updated_at": now,
+            }
+            presets.insert(0, saved)
+        DATA_HOME.mkdir(parents=True, exist_ok=True)
+        _atomic_json(COURT_PRESETS_PATH, presets)
+        return saved, presets
+
+
+def _delete_court_preset(preset_id):
+    pid = str(preset_id or "").strip()
+    if not pid:
+        raise ValueError("缺少模板编号。")
+    with CONFIG_LOCK:
+        presets = [p for p in _load_court_presets() if p.get("id") != pid]
+        DATA_HOME.mkdir(parents=True, exist_ok=True)
+        _atomic_json(COURT_PRESETS_PATH, presets)
+        return presets
+
+
+def _pick_videos_dialog(title=""):
+    output = DATA_HOME / f"pick-videos-{uuid.uuid4().hex}.json"
+    picker = Path(sys.executable).with_name("pythonw.exe")
+    if not picker.exists():
+        picker = Path(sys.executable)
+    cmd = [str(picker), "-B", "-X", "utf8", str(HERE / "pick_video.py"), str(output)]
+    if title:
+        cmd.append(str(title))
+    try:
+        subprocess.run(cmd, creationflags=CREATE_NO_WINDOW, timeout=300, check=False)
+        if not output.is_file():
+            return []
+        data = _read_json(output, [])
+        return [str(p) for p in data] if isinstance(data, list) else []
+    finally:
+        try:
+            output.unlink()
+        except OSError:
+            pass
+
+
+def _import_local_video_to_draft(raw_path):
+    """Import a local video into .inbox as a draft (hardlink on same volume for zero-copy speed)."""
+    src = Path(raw_path)
+    if not src.is_file():
+        raise ValueError(f"找不到视频文件：{src.name}")
+    suffix = src.suffix.lower()
+    if suffix not in VIDEO_SUFFIXES:
+        raise ValueError(f"不支持的视频格式：{src.name}")
+    inbox = _ensure_records_dir() / ".inbox"
+    inbox.mkdir(parents=True, exist_ok=True)
+    size = src.stat().st_size
+    temp = inbox / f"local-{uuid.uuid4().hex}{suffix}"
+    linked = False
+    try:
+        os.link(str(src), str(temp))
+        linked = True
+    except OSError:
+        _check_disk_space(inbox, size)
+        shutil.copy2(str(src), str(temp))
+    try:
+        draft = _create_draft(src.name, temp)
+        try:
+            mtime_day = datetime.fromtimestamp(src.stat().st_mtime).date().isoformat()
+        except OSError:
+            mtime_day = datetime.now().date().isoformat()
+        draft["date"] = mtime_day
+        draft["frame_url"] = f"/api/drafts/{draft['id']}/frame"
+        draft["zero_copy"] = linked
+        return draft
+    except Exception:
+        temp.unlink(missing_ok=True)
+        raise
 
 
 def _update_records_shortcut(records_dir):
@@ -598,6 +724,144 @@ def _session_detail(session_id):
         "gpt_review": gpt_review if isinstance(gpt_review, dict) else None,
         "coach_profile": gpt_coach.load_profile(COACH_PROFILE_PATH),
     }
+
+
+def _archive_session_video(session_id):
+    """Delete only source video, playback proxy, and scan cache while preserving analysis & strips."""
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", session_id or ""):
+        raise FileNotFoundError("记录不存在")
+    root = _ensure_records_dir().resolve()
+    folder = root / session_id
+    if not folder.is_dir() or folder.is_symlink() or folder.is_junction():
+        raise FileNotFoundError("记录不存在")
+    if not (folder / "analysis.json").is_file():
+        raise ValueError("这条记录还没有分析结果。")
+    resolved_folder = folder.resolve()
+    with JOBS_LOCK:
+        if JOBS.get(session_id, {}).get("status") == "running":
+            raise ValueError("这条记录正在分析，请等待结束后再清理原片。")
+        for key, task in MEDIA_JOBS.items():
+            try:
+                same_folder = Path(key[0]).resolve() == resolved_folder
+            except OSError:
+                same_folder = False
+            if same_folder and task.get("status") == "running":
+                raise ValueError("这条记录正在转码、追球或打包，请等待结束后再清理原片。")
+    targets = []
+    for cand in sorted(folder.glob("source.*")):
+        if cand.is_file() and cand.suffix.lower() in VIDEO_SUFFIXES:
+            targets.append(cand)
+    for extra_name in ("playback.mp4", "scan_cache.npz"):
+        p = folder / extra_name
+        if p.is_file():
+            targets.append(p)
+    if not targets:
+        raise ValueError("这条记录已经没有可清理的原视频副本。")
+    freed_bytes = 0
+    with _session_lock(session_id):
+        for p in targets:
+            try:
+                sz = p.stat().st_size
+                p.unlink()
+                freed_bytes += sz
+            except OSError as exc:
+                raise ValueError(f"无法删除 {p.name}，视频可能仍被占用，请暂停播放后重试。") from exc
+        meta = _read_json(folder / "session_meta.json", {}) or {}
+        meta["source_archived"] = True
+        meta["source_archived_at"] = datetime.now().isoformat(timespec="seconds")
+        meta["source_freed_mb"] = round(freed_bytes / (1024 * 1024), 1)
+        _atomic_json(folder / "session_meta.json", meta)
+        coach_report.generate_session(folder, meta)
+        _invalidate_session_cache(folder)
+    return {
+        "ok": True,
+        "session_id": session_id,
+        "freed_bytes": freed_bytes,
+        "freed_mb": round(freed_bytes / (1024 * 1024), 1),
+    }
+
+
+def _reanalyze_session(session_id, body):
+    """Re-run analyze_video on an existing session while preserving court calibration & confirmed shots."""
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", session_id or ""):
+        raise FileNotFoundError("记录不存在")
+    folder = _ensure_records_dir() / session_id
+    if not folder.is_dir() or folder.is_symlink() or folder.is_junction():
+        raise FileNotFoundError("记录不存在")
+    video = coach_report.find_video(folder)
+    if not video or not video.is_file():
+        raise ValueError("这条记录的原视频已清理或不存在，无法重新分析。")
+    with JOBS_LOCK:
+        if JOBS.get(session_id, {}).get("status") == "running":
+            raise ValueError("这条记录正在分析中。")
+        resolved_folder = folder.resolve()
+        for key, task in MEDIA_JOBS.items():
+            try:
+                same_folder = Path(key[0]).resolve() == resolved_folder
+            except OSError:
+                same_folder = False
+            if same_folder and task.get("status") == "running":
+                raise ValueError("请等待当前转码/追球/打包任务完成后再重新分析。")
+
+    meta = _read_json(folder / "session_meta.json", {}) or {}
+    hand = body.get("hand") if body.get("hand") in ("auto", "left", "right") else (meta.get("hand") or "auto")
+    stroke_hint = (
+        body.get("stroke_hint")
+        if body.get("stroke_hint") in ("auto", "forehand", "backhand", "serve", "random")
+        else (meta.get("stroke_hint") or "auto")
+    )
+    scene = body.get("scene") if body.get("scene") in coaching.SCENE_LABELS else (meta.get("scene") or "unspecified")
+    if "roi" in body:
+        roi = body.get("roi")
+        if roi is not None:
+            if not isinstance(roi, list) or len(roi) != 4:
+                raise ValueError("框选范围格式不正确。")
+            roi = [float(v) for v in roi]
+            if not (0 <= roi[0] < roi[2] <= 1 and 0 <= roi[1] < roi[3] <= 1):
+                raise ValueError("框选范围无效。")
+    else:
+        roi = meta.get("roi")
+    start = max(0.0, float(body.get("start") if body.get("start") not in (None, "") else (meta.get("start") or 0)))
+    end = max(0.0, float(body.get("end") if body.get("end") not in (None, "") else (meta.get("end") or 0)))
+    if end > 0 and end <= start:
+        raise ValueError("结束时间必须晚于开始时间。")
+    max_swings = max(1, min(60, int(body.get("max_swings") or meta.get("max_swings") or 24)))
+    if body.get("force_rescan"):
+        (folder / "scan_cache.npz").unlink(missing_ok=True)
+    meta.update({
+        "source_file": video.name,
+        "hand": hand,
+        "stroke_hint": stroke_hint,
+        "scene": scene,
+        "roi": roi,
+        "start": start,
+        "end": end,
+        "max_swings": max_swings,
+        "reanalyzed_at": datetime.now().isoformat(timespec="seconds"),
+    })
+    with _session_lock(session_id):
+        _atomic_json(folder / "session_meta.json", meta)
+        _atomic_json(folder / "live.json", {"stage": "starting", "progress": 0.01})
+        (folder / "job_state.json").unlink(missing_ok=True)
+    options = {
+        "source_file": video.name,
+        "hand": hand,
+        "stroke_hint": stroke_hint,
+        "scene": scene,
+        "roi": roi,
+        "start": start,
+        "end": end,
+        "max_swings": max_swings,
+    }
+    _launch_job(session_id, folder, options)
+    return {"ok": True, "job_id": session_id, "session_id": session_id}
+
+
+LAN_MANAGER = lan_upload.LanUploadManager(
+    get_inbox_dir=lambda: _ensure_records_dir() / ".inbox",
+    create_draft_fn=lambda name, src: _create_draft(name, src),
+    check_disk_fn=_check_disk_space,
+)
 
 
 def _delete_session(session_id):
@@ -953,6 +1217,10 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"sessions": _list_sessions(), "records_dir": str(_ensure_records_dir())})
             elif path == "/api/insights":
                 self._json(_training_insights())
+            elif path == "/api/court-presets":
+                self._json({"presets": _load_court_presets()})
+            elif path == "/api/lan/status":
+                self._json(LAN_MANAGER.status())
             elif re.fullmatch(r"/api/sessions/[A-Za-z0-9_-]+", path):
                 session_id = path.rsplit("/", 1)[-1]
                 self._json(_session_detail(session_id))
@@ -1055,6 +1323,33 @@ class Handler(BaseHTTPRequestHandler):
                 body = self._read_body()
                 chosen = _pick_folder_dialog(body.get("title") or "")
                 self._json({"path": chosen})
+            elif path == "/api/pick-videos":
+                body = self._read_body()
+                paths = _pick_videos_dialog(body.get("title") or "")[:12]
+                drafts, errors = [], []
+                for raw in paths:
+                    try:
+                        drafts.append(_import_local_video_to_draft(raw))
+                    except Exception as exc:
+                        errors.append(f"{Path(raw).name}：{exc}")
+                self._json({"ok": True, "drafts": drafts, "errors": errors})
+            elif path == "/api/court-presets":
+                body = self._read_body()
+                preset, presets = _save_court_preset(
+                    body.get("name"), body.get("corners"), body.get("scene") or "unspecified"
+                )
+                self._json({"ok": True, "preset": preset, "presets": presets})
+            elif path == "/api/court-presets/delete":
+                body = self._read_body()
+                presets = _delete_court_preset(body.get("id"))
+                self._json({"ok": True, "presets": presets})
+            elif path == "/api/lan/start":
+                self._json({"ok": True, **LAN_MANAGER.start()})
+            elif path == "/api/lan/stop":
+                self._json({"ok": True, **LAN_MANAGER.stop()})
+            elif path == "/api/lan/consume":
+                items = LAN_MANAGER.consume_received()
+                self._json({"ok": True, "drafts": items, **LAN_MANAGER.status()})
             elif path == "/api/open-folder":
                 root = _ensure_records_dir()
                 if os.name == "nt":
@@ -1152,6 +1447,13 @@ class Handler(BaseHTTPRequestHandler):
             elif re.fullmatch(r"/api/sessions/[A-Za-z0-9_-]+/delete", path):
                 session_id = path.split("/")[3]
                 self._json(_delete_session(session_id))
+            elif re.fullmatch(r"/api/sessions/[A-Za-z0-9_-]+/archive-video", path):
+                session_id = path.split("/")[3]
+                self._json(_archive_session_video(session_id))
+            elif re.fullmatch(r"/api/sessions/[A-Za-z0-9_-]+/reanalyze", path):
+                session_id = path.split("/")[3]
+                body = self._read_body()
+                self._json(_reanalyze_session(session_id, body))
             elif re.fullmatch(r"/api/sessions/[A-Za-z0-9_-]+/cloud(?:/(import|retry))?", path):
                 parts = path.strip("/").split("/")
                 session_id = parts[2]
@@ -1235,6 +1537,7 @@ class Handler(BaseHTTPRequestHandler):
                 root = _ensure_records_dir()
                 inbox = root / ".inbox"
                 inbox.mkdir(parents=True, exist_ok=True)
+                _check_disk_space(inbox, length)
                 temp = inbox / f"upload-{uuid.uuid4().hex}{suffix}"
                 remaining = length
                 try:
@@ -1435,6 +1738,7 @@ def main():
     except KeyboardInterrupt:
         pass
     finally:
+        LAN_MANAGER.stop()
         server.server_close()
 
 

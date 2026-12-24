@@ -56,9 +56,9 @@ def _make_pose(wrist_x=0.55, wrist_y=0.45, wrist_vis=0.95, shoulder_w=0.14):
 
 
 def test_version_and_pose_backend():
-    assert app_version.APP_VERSION == "0.9.0"
-    assert studio.APP_VERSION == "0.9.0"
-    assert coaching.VERSION == "0.9.0"
+    assert app_version.APP_VERSION == "1.0.0"
+    assert studio.APP_VERSION == "1.0.0"
+    assert coaching.VERSION == "1.0.0"
 
     if (BUNDLE / "assets" / "pose_landmarker_full.task").is_file():
         backend = analyze_video.PoseBackend(running_mode="VIDEO", delegate="cpu")
@@ -347,7 +347,7 @@ def test_gpt_coach_and_worker_and_studio():
                 try:
                     with urllib.request.urlopen(f"http://localhost:{port}/api/health", timeout=2) as resp:
                         health = json.load(resp)
-                    assert health["version"] == "0.9.0" and health.get("app_dir")
+                    assert health["version"] == "1.0.0" and health.get("app_dir")
                     break
                 except OSError:
                     time.sleep(0.15)

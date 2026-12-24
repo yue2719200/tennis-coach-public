@@ -8,6 +8,7 @@ const CORNER_LABELS = ["1 远左", "2 远右", "3 近右", "4 近左"];
 const CORNER_SHORT = ["远左", "远右", "近右", "近左"];
 
 let courtState = null;
+let courtPresets = [];
 let playbackTimer = null;
 let playbackToken = 0;
 
@@ -233,6 +234,44 @@ function syncCourtToolButtons() {
   if (undoCorner) undoCorner.disabled = !courtState.corners.length || Boolean(courtState.busy);
   const saveCal = $("#saveCalibrateBtn");
   if (saveCal) saveCal.disabled = courtState.corners.length !== 4 || Boolean(courtState.busy);
+  const savePreset = $("#saveCourtPresetBtn");
+  if (savePreset) savePreset.disabled = courtState.corners.length !== 4 || Boolean(courtState.busy);
+  const presetSel = $("#courtPresetSelect");
+  const hasSel = Boolean(presetSel && presetSel.value);
+  const applyPreset = $("#applyCourtPresetBtn");
+  if (applyPreset) applyPreset.disabled = !hasSel || Boolean(courtState.busy);
+  const delPreset = $("#deleteCourtPresetBtn");
+  if (delPreset) delPreset.disabled = !hasSel || Boolean(courtState.busy);
+}
+
+function renderCourtPresets(presets) {
+  courtPresets = Array.isArray(presets) ? presets : [];
+  const select = $("#courtPresetSelect");
+  if (!select) return;
+  const prev = select.value;
+  if (!courtPresets.length) {
+    select.innerHTML = '<option value="">暂无已保存机位模板</option>';
+    select.value = "";
+  } else {
+    select.innerHTML = '<option value="">选择常用机位模板…</option>'
+      + courtPresets.map((p) => {
+        const opt = document.createElement("option");
+        opt.value = p.id;
+        opt.textContent = p.name;
+        return opt.outerHTML;
+      }).join("");
+    if (courtPresets.some((p) => p.id === prev)) select.value = prev;
+  }
+  syncCourtToolButtons();
+}
+
+async function loadCourtPresets() {
+  try {
+    const data = await api("/api/court-presets");
+    renderCourtPresets(data.presets || []);
+  } catch (_) {
+    renderCourtPresets([]);
+  }
 }
 
 export function selectTool(mode) {
@@ -330,6 +369,7 @@ export function loadCourt(data) {
   }
   selectTool("");
   showShots();
+  loadCourtPresets();
 }
 
 export function drawCourt(ctx, w, h, time) {
@@ -670,6 +710,47 @@ export function bindCourtEvents() {
       return;
     }
     courtRequest("calibrate", { corners: courtState.corners });
+  });
+  const presetSel = $("#courtPresetSelect");
+  if (presetSel) presetSel.addEventListener("change", syncCourtToolButtons);
+  on("#applyCourtPresetBtn", () => {
+    if (!courtState || !presetSel || !presetSel.value) return;
+    const preset = courtPresets.find((p) => p.id === presetSel.value);
+    if (!preset || !Array.isArray(preset.corners) || preset.corners.length !== 4) return;
+    courtState.corners = preset.corners.map((pt) => [Number(pt[0]), Number(pt[1])]);
+    drawOverlay(true);
+    courtRequest("calibrate", { corners: courtState.corners });
+  });
+  on("#saveCourtPresetBtn", async () => {
+    if (!courtState || courtState.corners.length !== 4) {
+      toast("请先标定球场四角后再保存为模板。", "error");
+      return;
+    }
+    const input = $("#courtPresetName");
+    const name = (input ? input.value : "").trim() || `常用机位 ${new Date().toISOString().slice(0, 10)}`;
+    try {
+      const data = await api("/api/court-presets", {
+        method: "POST",
+        body: { name, corners: courtState.corners, scene: state.detail?.summary?.scene || "unspecified" },
+      });
+      renderCourtPresets(data.presets || []);
+      if (presetSel && data.preset?.id) presetSel.value = data.preset.id;
+      if (input) input.value = "";
+      syncCourtToolButtons();
+      toast(`已保存机位模板「${data.preset?.name || name}」，下次同机位可一键套用。`);
+    } catch (error) {
+      toast(error.message, "error");
+    }
+  });
+  on("#deleteCourtPresetBtn", async () => {
+    if (!presetSel || !presetSel.value) return;
+    try {
+      const data = await api("/api/court-presets/delete", { method: "POST", body: { id: presetSel.value } });
+      renderCourtPresets(data.presets || []);
+      toast("已删除选中的机位模板。");
+    } catch (error) {
+      toast(error.message, "error");
+    }
   });
   on("#startMark", () => selectTool("start"));
   on("#endMark", () => selectTool("bounce"));

@@ -12,6 +12,8 @@ import court
 import ball_scan
 import playback
 import pick_folder
+import pick_video
+import lan_upload
 import image_files
 import insights
 import footwork
@@ -48,7 +50,11 @@ required = [
     app_dir / "ui" / "js" / "cloud.js",
     app_dir / "ui" / "js" / "deep-coach.js",
     app_dir / "ui" / "js" / "batch.js",
+    app_dir / "ui" / "js" / "compare.js",
+    app_dir / "ui" / "js" / "lan.js",
     app_dir / "scripts" / "app_version.py",
+    app_dir / "scripts" / "pick_video.py",
+    app_dir / "scripts" / "lan_upload.py",
     app_dir / "scripts" / "uninstall_support.py",
     app_dir / "scripts" / "uninstall_dialog.py",
 ]
@@ -66,6 +72,8 @@ if (
     or not callable(ball_scan.scan)
     or not callable(playback.convert)
     or not callable(pick_folder.main)
+    or not callable(pick_video.main)
+    or not callable(lan_upload.render_qr_svg)
     or not callable(image_files.write_image)
     or not callable(insights.build)
     or not callable(footwork.analyze_session)

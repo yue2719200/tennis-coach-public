@@ -551,7 +551,13 @@ def build_coaching(analysis, meta=None):
     shoulder = _avg(_values(metrics, "shoulder_rotation_range"))
     reach = _avg(_values(metrics, "contact_side_reach"))
     body_distance = _avg(_values(metrics, "contact_body_distance"))
-    contact_height = _avg(_values(metrics, "contact_height"))
+    contact_height_vals = _values(metrics, "contact_height")
+    contact_height = _avg(contact_height_vals)
+    contact_height_sd = (
+        round(math.sqrt(sum((v - contact_height) ** 2 for v in contact_height_vals) / len(contact_height_vals)), 2)
+        if len(contact_height_vals) >= 2 and contact_height is not None else None
+    )
+    trophy_height = _avg(_values(metrics, "trophy_prep_height"))
     finish = _avg(_values(metrics, "finish_height"))
     lean = _avg(_values(metrics, "trunk_lean_deg"))
     head = _avg(_values(metrics, "head_movement"))
@@ -594,15 +600,20 @@ def build_coaching(analysis, meta=None):
             contact_value = contact_height
             contact_unit = "相对肩高"
             contact_sub = _lerp_score(contact_height, bad=0.80, threshold=1.25, ideal=1.65)
+            extra_serve = ""
+            if trophy_height is not None:
+                extra_serve += f"，奖杯姿势抛球手高约 {_fmt(trophy_height, 2)}"
+            if contact_height_sd is not None:
+                extra_serve += f"，击球高度波动 ±{contact_height_sd:.2f}"
             contact_evidence = (
                 f"发球击球时持拍手相对肩高约 {_fmt(contact_height, 2)}（肩=1），"
-                f"持拍手侧向伸展约 {_fmt(reach, 2)}"
+                f"持拍手侧向伸展约 {_fmt(reach, 2)}{extra_serve}"
             )
             contact_target = (
                 "把球抛在身体前上方，在手臂充分伸展的高点击球"
-                if contact_watch else "保持向上伸展的高点击球"
+                if contact_watch else "保持向上伸展的高点击球与稳定抛球高度"
             )
-            contact_note = "发球高度按肩高归一化；单机位估算受机位和抛球位置影响，需结合画面确认。"
+            contact_note = "发球高度按肩高归一化，同时参考奖杯姿势抛球手准备高度与高点一致性；单机位估算需结合画面确认。"
         elif stroke_family == "backhand":
             if body_distance is not None:
                 contact_value = body_distance
@@ -927,6 +938,7 @@ def build_coaching(analysis, meta=None):
             "contact_side_reach": m.get("contact_side_reach"),
             "contact_body_distance": m.get("contact_body_distance"),
             "contact_height": m.get("contact_height"),
+            "trophy_prep_height": m.get("trophy_prep_height"),
             "finish_height": m.get("finish_height"),
             "trunk_lean_deg": m.get("trunk_lean_deg"),
             "head_movement": m.get("head_movement"),

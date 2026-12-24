@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-_DEFAULT_VERSION = "0.9.0"
+_DEFAULT_VERSION = "1.0.0"
 
 
 def read_version():

@@ -36,6 +36,7 @@ EXCLUDED_REL_PREFIXES = (
 )
 EXCLUDED_EXACT = {
     "Lib/site-packages/sounddevice.py",
+    "Lib/site-packages/mediapipe/tasks/c/dxcompiler.dll",
     "scripts/build_report.py",
     "scripts/summarize.py",
     "scripts/peek.py",
@@ -56,6 +57,8 @@ REQUIRED = [
     "scripts/court.py",
     "scripts/image_files.py",
     "scripts/pick_folder.py",
+    "scripts/pick_video.py",
+    "scripts/lan_upload.py",
     "scripts/playback.py",
     "scripts/ball_scan.py",
     "scripts/insights.py",
@@ -79,6 +82,8 @@ REQUIRED = [
     "ui/js/cloud.js",
     "ui/js/deep-coach.js",
     "ui/js/batch.js",
+    "ui/js/compare.js",
+    "ui/js/lan.js",
 ]
 
 
@@ -95,6 +100,8 @@ def _should_exclude(relative: Path) -> bool:
     if rel_posix.startswith("DLLs/_test") and relative.suffix.lower() == ".pyd":
         return True
     if rel_posix.startswith("Lib/site-packages/fontTools/") and relative.suffix.lower() == ".c":
+        return True
+    if rel_posix.startswith("Lib/site-packages/PIL/_avif"):
         return True
     return False
 

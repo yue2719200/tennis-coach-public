@@ -460,7 +460,7 @@ def test_api(temp_root, records, session_dir):
     try:
         for _ in range(100):
             try:
-                if call(base, "health")["version"] == "0.9.0":
+                if call(base, "health")["version"] == "1.0.0":
                     break
             except OSError:
                 time.sleep(0.15)

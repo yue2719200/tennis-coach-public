@@ -29,7 +29,7 @@
           <span class="privacy-dot"></span>
           <div><b>隐私优先</b><small>视频与报告只保存在这台电脑</small></div>
         </div>
-        <div class="sidebar-meta">v0.9.0 · 本地测量 + GPT 深度教练</div>
+        <div class="sidebar-meta">v1.0.0 · 本地测量 + GPT 深度教练</div>
       </div>
     </aside>
 
@@ -85,8 +85,12 @@
             <div class="upload-icon"><svg viewBox="0 0 48 48" fill="none"><rect x="8" y="12" width="32" height="24" rx="5" stroke="currentColor" stroke-width="2"/><path d="m21 19 8 5-8 5V19Z" fill="currentColor"/><path d="M24 7v5M16 5v3M32 5v3" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></div>
             <h3>拖入训练视频，或点击选择</h3>
             <p>支持 MP4 / MOV / AVI / MKV / WEBM · 可一次选择多个视频分别打标签 · 原片只保存在本机</p>
-            <button class="primary-btn" id="chooseBtn" type="button">选择视频</button>
-            <span class="drop-hint">第一次使用建议先拍一段 8–10 球的定点正手</span>
+            <div class="drop-actions">
+              <button class="primary-btn" id="chooseBtn" type="button">选择视频</button>
+              <button class="ghost-btn" id="pickLocalVideoBtn" type="button">本机大文件直选</button>
+              <button class="ghost-btn" id="openLanUploadBtn" type="button">手机扫码传片</button>
+            </div>
+            <span class="drop-hint">第一次使用建议先拍一段 8–10 球的定点正手 · 4K 大文件可用「本机大文件直选」免等待</span>
           </div>
 
           <div id="uploadProgress" class="upload-progress hidden">
@@ -306,9 +310,9 @@
             <p class="muted small" id="storageRecoveryNote">重装不会复制或恢复任何训练记录。当前生效路径以「当前生效」为准；在历史记录里删除的训练会写入本地删除记录，之后勾选迁移旧目录也不会自动复制回来。</p>
           </div>
           <div class="panel about-panel">
-            <span class="kicker">ABOUT THIS BUILD</span><h2>Tennis Coach AI v0.9.0</h2>
-            <p class="muted">专为个人训练录像设计的本地动作复盘工具。默认本地离线，可按需把单次视频发送到你自己的云端 GPU 队列。</p>
-            <div class="about-list"><div><b>实时追踪</b><span>分析时显示最新骨骼帧、肘角、膝角、躯干倾角</span></div><div><b>动力链时序</b><span>观察膝、髋、肩、肘、手的峰值先后，提示疑似上肢抢发力</span></div><div><b>GPT 深度教练</b><span>自动挑球剪辑原速/慢动作分析包，导入 GPT 复盘并沉淀长期技术档案</span></div><div><b>训练洞察</b><span>评分趋势、六维动作状态、训练构成与落点热区</span></div><div><b>AI 复盘包</b><span>一键导出指标、关键帧和文字摘要，便于进一步分析</span></div><div><b>隐私模式</b><span>所有视频与报告都保存在你配置的本地目录</span></div></div>
+            <span class="kicker">ABOUT THIS BUILD</span><h2>Tennis Coach AI v1.0.0</h2>
+            <p class="muted">专为个人训练录像设计的本地动作复盘工具。默认本地离线，可按需开启局域网手机扫码传片或云端 GPU 队列。</p>
+            <div class="about-list"><div><b>流式锁人追踪</b><span>低内存流式提取、多人场景自动锁定目标球员、背拍防左右镜像翻转</span></div><div><b>双球并排对比</b><span>同屏对比本场较稳球与问题球，或跨历史场次逐项量化对比</span></div><div><b>常用机位模板</b><span>保存固定球场四角标定，后续同机位 1 键套用即出本地步法估算</span></div><div><b>手机扫码直传</b><span>按需开启临时局域网端口与 6 位配对码，15 分钟自动关闭</span></div><div><b>空间管理</b><span>支持本机大文件零拷贝导入、保留标定重分析、清理原片保留全部复盘</span></div><div><b>GPT 深度教练</b><span>自动挑球剪辑原速/慢动作分析包，导入 GPT 复盘并沉淀长期技术档案</span></div></div>
             <div class="about-note">单机位离线分析。球路实验室可扫描疑似落点，标定球场并确认出球和落地后估算水平均速。动力链时序为姿态代理指标，不能测量肌肉用力或真实动力链效率，动作角度与球路都需结合画面复核。</div>
           </div>
         </div>
@@ -333,7 +337,7 @@
       </section>
 
       <section class="view" id="view-detail">
-        <div class="detail-top"><button class="text-btn" id="detailBackBtn" type="button">← 返回训练记录</button><div class="detail-actions"><button class="ghost-btn" id="openReportBtn" type="button">打开 HTML 报告</button><button class="ghost-btn" id="copyBriefBtn" type="button">复制 AI 摘要</button><button class="ghost-btn" id="openSessionFolderBtn" type="button">打开记录文件夹</button><button class="danger-btn" id="deleteSessionBtn" type="button">删除记录</button></div></div>
+        <div class="detail-top"><button class="text-btn" id="detailBackBtn" type="button">← 返回训练记录</button><div class="detail-actions"><button class="ghost-btn" id="openReportBtn" type="button">打开 HTML 报告</button><button class="ghost-btn" id="copyBriefBtn" type="button">复制 AI 摘要</button><button class="ghost-btn" id="reanalyzeBtn" type="button">保留标定重分析</button><button class="ghost-btn" id="archiveVideoBtn" type="button">清理原片省空间</button><button class="ghost-btn" id="openSessionFolderBtn" type="button">打开记录文件夹</button><button class="danger-btn" id="deleteSessionBtn" type="button">删除记录</button></div></div>
         <div class="detail-heading"><div><span class="kicker" id="detailKicker">SESSION REVIEW</span><h2 id="detailTitle">—</h2><p class="muted" id="detailSub">—</p><div class="badges" id="detailBadges"></div></div></div>
         <div class="archive-tools panel"><label>训练日期 <input type="date" id="editDate"></label><label>训练场景 <select id="editScene"><option value="ball_machine">发球机</option><option value="court">网球场</option><option value="unspecified">未分类</option></select></label><label>动作分类 <select id="editStroke"></select></label><button class="primary-btn" id="saveEdit">保存并重算建议</button></div>
         <div class="detail-hero">
@@ -358,7 +362,14 @@
                 <div id="turns"></div>
                 <p class="muted">追踪移动的黄绿色球。点候选查看轨迹和疑似落地帧，可用「标首次落地」修正。选择方向和目标区，补标出球点后记录。只统计已确认的球。</p>
               </section>
-              <p class="muted">固定机位拍全场。暂停上方原片，选工具后在画面上点选。先标单打四角，顺序为远左、远右、近右、近左；标完四角即可立即生成本地步法估算。</p>
+              <p class="muted">固定机位拍全场。暂停上方原片，选工具后在画面上点选。先标单打四角，顺序为远左、远右、近右、近左；标完四角即可立即生成本地步法估算，并可保存为常用机位模板。</p>
+              <div class="court-preset-bar">
+                <select id="courtPresetSelect" aria-label="常用机位模板"><option value="">暂无已保存机位模板</option></select>
+                <button id="applyCourtPresetBtn" type="button" disabled>套用机位模板</button>
+                <input id="courtPresetName" type="text" maxlength="48" placeholder="新模板名，如：常打球场底线后方" aria-label="常用机位模板名称">
+                <button id="saveCourtPresetBtn" type="button" disabled>存为常用机位</button>
+                <button id="deleteCourtPresetBtn" type="button" disabled>删模板</button>
+              </div>
               <div class="controls"><button id="calibrate" type="button">重标四角</button><button id="undoCornerBtn" type="button" disabled>撤销一角</button><button id="saveCalibrateBtn" type="button" disabled>仅保存四角并算本地步法</button><button id="prevFrame" type="button">前一帧</button><button id="nextFrame" type="button">后一帧</button><button id="seed" type="button">点球追踪</button><button id="candidate" type="button">跳到疑似落点</button></div>
               <p id="courtStatus" role="status"></p>
               <div class="controls"><select id="direction" aria-label="球路方向"><option value="return">回球到远场</option><option value="feed">发球机到近场</option></select>
@@ -422,6 +433,17 @@
         </section>
         <section class="detail-section"><div class="section-head"><div><span class="kicker">MEASUREMENTS</span><h3>动作观察</h3></div><span class="pill">单目姿态估算 · 看趋势</span></div><div id="dimensionsGrid" class="dimensions-grid"></div></section>
         <section class="detail-section"><div class="section-head"><div><span class="kicker">NEXT PRACTICE</span><h3>下一次训练计划</h3></div><span class="pill">直接照着练</span></div><div id="trainingPlan" class="training-plan"></div></section>
+        <section class="detail-section hidden" id="compareSection">
+          <div class="section-head"><div><span class="kicker">SIDE BY SIDE</span><h3>双球并排对比</h3></div><span class="pill">同场较稳 vs 关注 · 或跨场次对比</span></div>
+          <div class="panel compare-panel">
+            <div class="compare-controls">
+              <label>基准球 A（本场）<select id="compareLeftSwing"></select></label>
+              <label>对比来源<select id="compareSourceSelect"></select></label>
+              <label>对比球 B<select id="compareRightSwing"></select></label>
+            </div>
+            <div id="compareBody" class="compare-body"></div>
+          </div>
+        </section>
         <section class="detail-section"><div class="section-head"><div><span class="kicker">SHOT BY SHOT</span><h3>逐球动作分解</h3></div><span class="pill" id="swingCountPill">—</span></div><div id="swingCards" class="swing-cards"></div></section>
         <p class="disclaimer" id="detailDisclaimer"></p>
       </section>
@@ -453,6 +475,58 @@
       <div class="modal-actions">
         <button class="ghost-btn" id="deleteSessionCancel" type="button">取消</button>
         <button class="danger-btn solid" id="confirmDeleteSession" type="button">确认永久删除</button>
+      </div>
+    </div>
+  </div>
+  <div id="lanModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="lanModalTitle">
+    <div class="modal-card lan-modal-card">
+      <div class="lan-modal-head">
+        <div><span class="kicker">LAN MOBILE DROP · OPTIONAL</span><h2 id="lanModalTitle">手机扫码局域网传片</h2></div>
+        <span class="pill" id="lanCountdown">未开启</span>
+      </div>
+      <p class="muted">手机与电脑连在同一 Wi-Fi，扫码即可将录像原画质直传到电脑。仅开放临时上传接口，不暴露历史记录与设置，15 分钟无活动自动关闭。</p>
+      <div class="lan-grid">
+        <div class="lan-qr-box" id="lanQrBox"></div>
+        <div class="lan-info">
+          <div class="lan-pin-box"><span>6 位配对码</span><b id="lanPinCode">未开启</b></div>
+          <div class="modal-path"><span>局域网地址</span><b id="lanUrlText">—</b></div>
+          <div class="lan-received">
+            <h4>已收到的手机视频</h4>
+            <div id="lanReceivedList" class="lan-received-list"></div>
+          </div>
+        </div>
+      </div>
+      <div class="modal-actions lan-actions">
+        <button class="ghost-btn" id="lanToggleBtn" type="button" data-active="0">立即关闭接收</button>
+        <button class="primary-btn" id="lanImportBtn" type="button" disabled>暂无可导入视频</button>
+        <button class="ghost-btn" id="lanCloseBtn" type="button">关闭窗口</button>
+      </div>
+    </div>
+  </div>
+  <div id="reanalyzeModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="reanalyzeTitle">
+    <div class="modal-card">
+      <span class="kicker">RE-ANALYZE · KEEP CALIBRATION</span>
+      <h2 id="reanalyzeTitle">保留球场标定重新分析</h2>
+      <p class="muted">保留当前球场四角标定、已确认落点和 GPT 复盘，按下方新参数重新检测挥拍并重算本地步法与报告。</p>
+      <div class="form-row two"><label>动作分类<select id="reanalyzeStroke"><option value="auto">自动识别</option><option value="forehand">正手</option><option value="backhand">反手</option><option value="serve">发球</option><option value="random">随机混合</option></select></label><label>持拍手<select id="reanalyzeHand"><option value="auto">自动判断</option><option value="right">右手</option><option value="left">左手</option></select></label></div>
+      <div class="form-row two"><label>开始时间（秒）<input id="reanalyzeStart" type="number" min="0" step="0.1" placeholder="0"></label><label>结束时间（秒）<input id="reanalyzeEnd" type="number" min="0" step="0.1" placeholder="全片"></label></div>
+      <div class="form-row two"><label>最多精细分析挥拍数<input id="reanalyzeMaxSwings" type="number" min="1" max="60" value="24"></label><label class="check-row" style="margin-top:20px"><input type="checkbox" id="reanalyzeForceRescan"><span>强制重扫姿态（忽略扫描缓存）</span></label></div>
+      <div class="modal-actions">
+        <button class="ghost-btn" id="reanalyzeCancelBtn" type="button">取消</button>
+        <button class="primary-btn" id="confirmReanalyzeBtn" type="button">开始重新分析 →</button>
+      </div>
+    </div>
+  </div>
+  <div id="archiveVideoModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="archiveVideoTitle">
+    <div class="modal-card">
+      <span class="kicker">ARCHIVE SOURCE VIDEO</span>
+      <h2 id="archiveVideoTitle">清理原视频，保留全部复盘资产？</h2>
+      <p class="muted">将只删除这条记录文件夹里的原片、兼容回放副本与扫描缓存，通常可释放约 95% 磁盘空间。</p>
+      <div class="form-note"><span class="spark">✦</span> 完整保留：逐球 6 阶段动作分解图、骨骼数据、六维动作评分、动力链时序、跑动与步法热图、落点记录、GPT 深度复盘和 HTML 报告。</div>
+      <p class="modal-warning">清理后将无法在本记录内播放原视频、再次追球或重新分析（若你原本在其他目录留有原片备份不受影响）。</p>
+      <div class="modal-actions">
+        <button class="ghost-btn" id="archiveVideoCancelBtn" type="button">取消</button>
+        <button class="danger-btn solid" id="confirmArchiveVideoBtn" type="button">确认清理原片</button>
       </div>
     </div>
   </div>

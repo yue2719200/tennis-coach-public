@@ -72,6 +72,7 @@ def build_session_payload(session_dir, meta=None):
         "duration_s": (analysis.get("video") or {}).get("duration_s"),
         "fps": (analysis.get("video") or {}).get("fps"),
         "has_video": bool(video),
+        "source_archived": bool(merged_meta.get("source_archived")),
         "source_file": video.name if video else None,
         "has_tracking": (session_dir / "tracking.json").is_file(),
         "legacy": False,

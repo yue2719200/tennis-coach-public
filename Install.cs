@@ -12,7 +12,7 @@ using System.Windows.Forms;
 using Microsoft.Win32;
 
 class Installer {
-    const string AppVersion = "0.9.0";
+    const string AppVersion = "1.0.0";
 
     static void Shortcut(string folder, string name, string target, string args, string cwd) {
         dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell"));

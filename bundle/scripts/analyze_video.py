@@ -24,10 +24,14 @@ import json
 import math
 import os
 import sys
+import threading
 import time
 
 import cv2
 import numpy as np
+
+_MODEL_BYTES_CACHE = {}
+_LR_PAIRS = ((11, 12), (13, 14), (15, 16), (23, 24), (25, 26), (27, 28), (29, 30), (31, 32))
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MODEL_CANDIDATES = [
@@ -48,16 +52,26 @@ BONES = [
 ]
 
 
+def _load_model_bytes(model_path):
+    key = os.path.abspath(str(model_path))
+    data = _MODEL_BYTES_CACHE.get(key)
+    if data is None:
+        data = Path(key).read_bytes()
+        _MODEL_BYTES_CACHE[key] = data
+    return data
+
+
 # ----------------------------------------------------------------------------- pose backend
 class PoseBackend:
     """Wraps whichever mediapipe API is available. detect(bgr) -> (img_pts[33,3], world[33,3]) or None.
     img_pts columns: x, y in pixels of the given image, visibility 0..1."""
 
-    def __init__(self, running_mode="image", delegate="auto"):
+    def __init__(self, running_mode="image", delegate="auto", num_poses=1):
         self.kind = None
         self._impl = None
         self.running_mode = "video" if str(running_mode).lower() == "video" else "image"
         self.delegate = "cpu"
+        self.num_poses = max(1, int(num_poses or 1))
         self._last_ts_ms = -1
         try:
             import mediapipe as mp
@@ -71,7 +85,7 @@ class PoseBackend:
                 raise RuntimeError("pose_landmarker_full.task not found")
             from mediapipe.tasks import python as mpp
             from mediapipe.tasks.python import vision
-            model_bytes = Path(model).read_bytes()
+            model_bytes = _load_model_bytes(model)
             mode_enum = vision.RunningMode.VIDEO if self.running_mode == "video" else vision.RunningMode.IMAGE
             delegate_req = str(delegate or "auto").lower()
             try_gpu = (delegate_req == "gpu") or (delegate_req == "auto" and os.name != "nt" and sys.platform.startswith("linux"))
@@ -83,7 +97,7 @@ class PoseBackend:
                             model_asset_buffer=model_bytes,
                             delegate=mpp.BaseOptions.Delegate.GPU,
                         ),
-                        running_mode=mode_enum, num_poses=1,
+                        running_mode=mode_enum, num_poses=self.num_poses,
                         min_pose_detection_confidence=0.4, min_pose_presence_confidence=0.4,
                         min_tracking_confidence=0.4)
                     self._impl = vision.PoseLandmarker.create_from_options(opts)
@@ -97,7 +111,7 @@ class PoseBackend:
                     base_kwargs["delegate"] = mpp.BaseOptions.Delegate.CPU
                 opts = vision.PoseLandmarkerOptions(
                     base_options=mpp.BaseOptions(**base_kwargs),
-                    running_mode=mode_enum, num_poses=1,
+                    running_mode=mode_enum, num_poses=self.num_poses,
                     min_pose_detection_confidence=0.4, min_pose_presence_confidence=0.4,
                     min_tracking_confidence=0.4)
                 self._impl = vision.PoseLandmarker.create_from_options(opts)
@@ -126,9 +140,12 @@ class PoseBackend:
                 pass
         self._impl = None
 
-    def detect(self, bgr, timestamp_ms=None):
+    def detect_all(self, bgr, timestamp_ms=None):
+        if self._impl is None:
+            return []
         h, w = bgr.shape[:2]
         rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+        out = []
         if self.kind == "tasks":
             mp_img = self.mp.Image(image_format=self.mp.ImageFormat.SRGB, data=rgb)
             if self.running_mode == "video":
@@ -140,16 +157,124 @@ class PoseBackend:
             else:
                 res = self._impl.detect(mp_img)
             if not res.pose_landmarks:
-                return None
-            lm, wl = res.pose_landmarks[0], res.pose_world_landmarks[0]
+                return []
+            worlds = res.pose_world_landmarks or []
+            for idx_p, lm in enumerate(res.pose_landmarks):
+                wl = worlds[idx_p] if idx_p < len(worlds) else lm
+                img = np.array([[p.x * w, p.y * h, getattr(p, "visibility", 1.0) or 0.0] for p in lm], dtype=np.float32)
+                world = np.array([[p.x, p.y, p.z] for p in wl], dtype=np.float32)
+                out.append((img, world))
         else:
             res = self._impl.process(rgb)
             if not res.pose_landmarks:
-                return None
+                return []
             lm, wl = res.pose_landmarks.landmark, res.pose_world_landmarks.landmark
-        img = np.array([[p.x * w, p.y * h, getattr(p, "visibility", 1.0) or 0.0] for p in lm], dtype=np.float32)
-        world = np.array([[p.x, p.y, p.z] for p in wl], dtype=np.float32)
-        return img, world
+            img = np.array([[p.x * w, p.y * h, getattr(p, "visibility", 1.0) or 0.0] for p in lm], dtype=np.float32)
+            world = np.array([[p.x, p.y, p.z] for p in wl], dtype=np.float32)
+            out.append((img, world))
+        return out
+
+    def detect(self, bgr, timestamp_ms=None):
+        items = self.detect_all(bgr, timestamp_ms=timestamp_ms)
+        return items[0] if items else None
+
+
+class _PoseLockTracker:
+    """Locks onto one player across multi-person frames using hip trajectory + torso scale."""
+
+    def __init__(self, anchor=None):
+        self.anchor = tuple(anchor) if anchor is not None else None
+        self.missed = 0
+
+    @staticmethod
+    def _summary(img):
+        hips_vis = float(min(img[23, 2], img[24, 2]))
+        if hips_vis >= 0.25:
+            center = (img[23, :2] + img[24, :2]) / 2.0
+        else:
+            center = (img[11, :2] + img[12, :2]) / 2.0
+        tl = max(torso_len(img), 12.0)
+        vis = float(np.mean(img[[11, 12, 23, 24], 2]))
+        return float(center[0]), float(center[1]), tl, vis
+
+    def select(self, candidates, frame_w, frame_h):
+        if not candidates:
+            self.missed += 1
+            return None
+        fw = max(float(frame_w), 1.0)
+        if self.anchor is None:
+            best = max(
+                candidates,
+                key=lambda item: (
+                    (lambda cx, cy, tl, vis: tl * max(vis, 0.25) * (1.0 - 0.35 * abs(cx / fw - 0.5)))(
+                        *self._summary(item[0])
+                    )
+                ),
+            )
+            cx, cy, tl, _ = self._summary(best[0])
+            self.anchor = (cx, cy, tl)
+            self.missed = 0
+            return best
+
+        ax, ay, at = self.anchor
+        scored = []
+        for item in candidates:
+            cx, cy, tl, vis = self._summary(item[0])
+            norm_dist = math.hypot(cx - ax, cy - ay) / max(at, 20.0)
+            scale_pen = abs(math.log(max(tl, 8.0) / max(at, 8.0)))
+            cost = norm_dist + 0.9 * scale_pen + 0.6 * (1.0 - vis)
+            scored.append((cost, norm_dist, scale_pen, cx, cy, tl, item))
+        scored.sort(key=lambda row: row[0])
+        _, norm_dist, scale_pen, cx, cy, tl, best = scored[0]
+        # Reject sudden jumps to a bystander/background player unless target has been absent for >= 10 frames.
+        if self.missed < 10 and norm_dist > 4.2 and (len(candidates) == 1 or scale_pen > 0.65):
+            self.missed += 1
+            return None
+        alpha = 0.35 if self.missed < 3 else 0.70
+        self.anchor = (
+            ax + alpha * (cx - ax),
+            ay + alpha * (cy - ay),
+            at + alpha * (tl - at),
+        )
+        self.missed = 0
+        return best
+
+
+def _stabilize_lr_sequence(P, Wd):
+    """Dampen single-frame or brief rear-camera left/right landmark swaps."""
+    P = P.copy()
+    Wd = Wd.copy()
+    if len(P) < 2:
+        return P, Wd
+    for k in range(1, len(P)):
+        prev, cur = P[k - 1], P[k]
+        if min(float(prev[11, 2]), float(prev[12, 2]), float(cur[11, 2]), float(cur[12, 2])) < 0.35:
+            continue
+        if min(float(prev[23, 2]), float(prev[24, 2]), float(cur[23, 2]), float(cur[24, 2])) < 0.35:
+            continue
+        tl = max(torso_len(prev), torso_len(cur), 12.0)
+        sh_span = float(np.linalg.norm(prev[11, :2] - prev[12, :2]))
+        hip_span = float(np.linalg.norm(prev[23, :2] - prev[24, :2]))
+        # Skip pure side-on profiles where left and right overlap tightly.
+        if max(sh_span, hip_span) < 0.25 * tl:
+            continue
+        stay = (
+            float(np.linalg.norm(cur[11, :2] - prev[11, :2]))
+            + float(np.linalg.norm(cur[12, :2] - prev[12, :2]))
+            + float(np.linalg.norm(cur[23, :2] - prev[23, :2]))
+            + float(np.linalg.norm(cur[24, :2] - prev[24, :2]))
+        )
+        swap = (
+            float(np.linalg.norm(cur[11, :2] - prev[12, :2]))
+            + float(np.linalg.norm(cur[12, :2] - prev[11, :2]))
+            + float(np.linalg.norm(cur[23, :2] - prev[24, :2]))
+            + float(np.linalg.norm(cur[24, :2] - prev[23, :2]))
+        )
+        if stay > 0.35 * tl and swap < 0.58 * stay:
+            for a, b in _LR_PAIRS:
+                P[k, [a, b]] = P[k, [b, a]]
+                Wd[k, [a, b]] = Wd[k, [b, a]]
+    return P, Wd
 
 
 # ----------------------------------------------------------------------------- geometry helpers
@@ -351,10 +476,17 @@ def scan(path, backend, args, live_dir=None):
     orig_size, tracking, detected_count, last_live, live_seq = None, [], 0, 0.0, 0
     t0 = time.time()
     scan_backend = None
-    if backend.kind:
-        scan_backend = PoseBackend(running_mode="video", delegate=getattr(args, "delegate", "auto"))
-        if not scan_backend.kind:
+    owns_scan_backend = False
+    if backend and backend.kind:
+        if backend._impl is not None and backend.running_mode == "video" and getattr(backend, "num_poses", 1) >= 2:
             scan_backend = backend
+        else:
+            scan_backend = PoseBackend(running_mode="video", delegate=getattr(args, "delegate", "auto"), num_poses=3)
+            if scan_backend.kind:
+                owns_scan_backend = True
+            else:
+                scan_backend = backend
+    lock_tracker = _PoseLockTracker()
     try:
         while True:
             ok = cap.grab()
@@ -375,7 +507,8 @@ def scan(path, backend, args, live_dir=None):
             rec = {"f": i, "pose": None, "motion": 0.0}
             if scan_backend and scan_backend.kind:
                 small, s = fit(frame, 640)
-                det = scan_backend.detect(small, timestamp_ms=int(round(i * 1000.0 / fps)))
+                cands = scan_backend.detect_all(small, timestamp_ms=int(round(i * 1000.0 / fps)))
+                det = lock_tracker.select(cands, small.shape[1], small.shape[0])
                 if det is not None:
                     img, world = det
                     img[:, :2] /= s
@@ -414,7 +547,7 @@ def scan(path, backend, args, live_dir=None):
                 print("  scanned %.0fs of video (%.0fs elapsed)" % (i / fps, time.time() - t0), flush=True)
     finally:
         cap.release()
-        if scan_backend is not None and scan_backend is not backend:
+        if owns_scan_backend and scan_backend is not None:
             scan_backend.close()
     if live_dir and orig_size:
         try:
@@ -483,9 +616,35 @@ def detect_swings(fps, stride, recs, hand, onsets=()):
     strong = np.sort(sp)[-max(5, len(sp) // 50):]
     thr = max(3.5, 0.40 * float(np.median(strong)))
     onsets = np.asarray(onsets, float)
+    owi = 16 if wi == 15 else 15
+    win_half = max(2, int(round(0.35 / max(dt, 1e-3))))
+
+    def _has_swing_arc(center_idx):
+        lo = max(0, center_idx - win_half)
+        hi = min(len(recs), center_idx + win_half + 1)
+        rel_pts = []
+        for k in range(lo, hi):
+            p = recs[k]["pose"]
+            if p is None:
+                continue
+            tl = torso_len(p)
+            if tl < 8.0:
+                continue
+            use_w = owi if (p[wi, 2] < 0.3 and p[owi, 2] >= 0.3) else wi
+            if p[use_w, 2] < 0.25:
+                continue
+            msh = (p[11, :2] + p[12, :2]) / 2.0
+            rel_pts.append((p[use_w, :2] - msh) / tl)
+        if len(rel_pts) < 3:
+            return True
+        arr = np.asarray(rel_pts, float)
+        path_len = float(np.sum(np.linalg.norm(np.diff(arr, axis=0), axis=1)))
+        span = float(np.hypot(np.ptp(arr[:, 0]), np.ptp(arr[:, 1])))
+        return path_len >= 0.55 or span >= 0.35
+
     out = []
     # a weaker hand-speed peak still counts when an impact sound confirms it
-    for i in find_peaks(sp, 0.6 * thr if len(onsets) else thr, max(1, int(0.9 / dt))):
+    for i in find_peaks(sp, 0.6 * thr if len(onsets) else thr, max(1, int(0.78 / dt))):
         t_pk, snd = recs[i]["f"] / fps, None
         if len(onsets):
             d = onsets - t_pk
@@ -493,6 +652,8 @@ def detect_swings(fps, stride, recs, hand, onsets=()):
             if len(ok):
                 snd = float(onsets[ok[np.argmin(np.abs(d[ok] - 0.05))]])
         if sp[i] < thr and snd is None:
+            continue
+        if sp[i] < 1.35 * thr and not _has_swing_arc(i):
             continue
         f = int(round(snd * fps)) if snd is not None else recs[i]["f"]
         out.append({"f": f, "speed": float(sp[i]), "sound": snd is not None})
@@ -537,29 +698,88 @@ def crop_box(recs, fps, stride, fpeak, size, pre, post):
     return x1, y1, x2, y2
 
 
+def _seed_crop_anchor(recs, f0, f1, box, crop_size):
+    x1, y1, x2, y2 = box
+    bw, bh = max(x2 - x1, 1), max(y2 - y1, 1)
+    scale = min(1.0, float(crop_size) / max(bw, bh))
+    pts, tls = [], []
+    for r in recs:
+        if r["pose"] is not None and f0 <= r["f"] <= f1:
+            p = r["pose"]
+            cx, cy, tl, _ = _PoseLockTracker._summary(p)
+            pts.append(((cx - x1) * scale, (cy - y1) * scale))
+            tls.append(tl * scale)
+    if not pts:
+        return None
+    arr = np.asarray(pts, float)
+    return (float(np.median(arr[:, 0])), float(np.median(arr[:, 1])), float(np.median(tls)))
+
+
 # ----------------------------------------------------------------------------- pass 2: detail
-def detail_pass(path, backend, args, fps, swings, detailed, recs, stride, size, out):
+def detail_pass(path, backend, args, fps, swings, detailed, recs, stride, size, out, on_swing_done=None):
+    """Extract cropped frames & pose per swing; streams via on_swing_done to keep peak RAM low."""
     pre, post = args.pre, args.post
     jobs = {}
+    lock_trackers = {}
     for sid in detailed:
         fpk = swings[sid]["f"]
-        jobs[sid] = {"f0": int(fpk - pre * fps), "f1": int(fpk + post * fps), "sound": swings[sid].get("sound"),
-                     "box": crop_box(recs, fps, stride, fpk, size, pre, post), "frames": []}
+        f0, f1 = max(0, int(fpk - pre * fps)), int(fpk + post * fps)
+        box = crop_box(recs, fps, stride, fpk, size, pre, post)
+        jobs[sid] = {"f0": f0, "f1": f1, "sound": swings[sid].get("sound"), "box": box, "frames": []}
+        lock_trackers[sid] = _PoseLockTracker(anchor=_seed_crop_anchor(recs, f0, f1, box, args.crop_size))
     cap, _, _ = open_video(path)
     i = -1
     last = max(j["f1"] for j in jobs.values()) if jobs else -1
     fine = max(1, int(round(fps / 60)))  # every frame up to 60 fps
-    trackers = {}
+    active_trackers = {}
+    free_trackers = []
+    finished = set()
     delegate = getattr(args, "delegate", "auto")
+    seek_gap = max(60, int(round(2.0 * fps)))
+    seek_lead = max(15, int(round(fps)))
+    can_seek = True
+
+    def _finish_swing(sid):
+        if sid in finished:
+            return
+        finished.add(sid)
+        tr = active_trackers.pop(sid, None)
+        if tr is not None and tr is not backend:
+            if len(free_trackers) < 2:
+                free_trackers.append(tr)
+            else:
+                tr.close()
+        if on_swing_done is not None:
+            on_swing_done(sid, jobs[sid])
+            jobs[sid]["frames"].clear()
+
     try:
         while i < last:
+            pending_sids = [sid for sid in detailed if sid not in finished]
+            if not pending_sids:
+                break
+            # Fast-seek across long idle stretches between swings when supported cleanly by the container
+            if can_seek and not active_trackers:
+                next_f0 = min(jobs[sid]["f0"] for sid in pending_sids)
+                if next_f0 > i + seek_gap:
+                    target = max(i + 1, next_f0 - seek_lead)
+                    cap.set(cv2.CAP_PROP_POS_FRAMES, target)
+                    actual = int(round(cap.get(cv2.CAP_PROP_POS_FRAMES)))
+                    if i < actual <= next_f0:
+                        i = actual - 1
+                    else:
+                        cap.set(cv2.CAP_PROP_POS_FRAMES, i + 1)
+                        can_seek = False
             if not cap.grab():
                 break
             i += 1
-            need = [sid for sid, j in jobs.items() if j["f0"] <= i <= j["f1"] and (i - j["f0"]) % fine == 0]
-            for sid in list(trackers):
+            for sid in list(pending_sids):
                 if i > jobs[sid]["f1"]:
-                    trackers.pop(sid).close()
+                    _finish_swing(sid)
+            need = [
+                sid for sid in detailed
+                if sid not in finished and jobs[sid]["f0"] <= i <= jobs[sid]["f1"] and (i - jobs[sid]["f0"]) % fine == 0
+            ]
             if not need:
                 continue
             ok, frame = cap.retrieve()
@@ -572,18 +792,25 @@ def detail_pass(path, backend, args, fps, swings, detailed, recs, stride, size, 
                 crop = frame[y1:y2, x1:x2]
                 crop, _ = fit(crop, args.crop_size)
                 det = None
-                if backend.kind:
-                    tr = trackers.get(sid)
+                if backend and backend.kind:
+                    tr = active_trackers.get(sid)
                     if tr is None:
-                        tr = PoseBackend(running_mode="video", delegate=delegate)
-                        if not tr.kind:
-                            tr = backend
-                        trackers[sid] = tr
-                    det = tr.detect(crop, timestamp_ms=ts_ms)
+                        if free_trackers:
+                            tr = free_trackers.pop()
+                        else:
+                            tr = PoseBackend(running_mode="video", delegate=delegate, num_poses=2)
+                            if not tr.kind:
+                                tr = backend
+                        active_trackers[sid] = tr
+                    cands = tr.detect_all(crop, timestamp_ms=ts_ms)
+                    det = lock_trackers[sid].select(cands, crop.shape[1], crop.shape[0])
                 jobs[sid]["frames"].append({"f": i, "img": crop.copy(), "pose": det})
+        for sid in detailed:
+            if sid not in finished:
+                _finish_swing(sid)
     finally:
         cap.release()
-        for tr in trackers.values():
+        for tr in list(active_trackers.values()) + list(free_trackers):
             if tr is not backend:
                 tr.close()
     return jobs
@@ -838,6 +1065,7 @@ def swing_metrics(frames, fps, hand, contact_f=None):
     fs = np.array([frames[k]["f"] for k in idx])
     P = np.stack([frames[k]["pose"][0] for k in idx])   # image px (crop)
     Wd = np.stack([frames[k]["pose"][1] for k in idx])  # world metres, hip-centred
+    P, Wd = _stabilize_lr_sequence(P, Wd)
     tl = np.array([max(torso_len(p), 1.0) for p in P])
     # racket-hand speed per frame (torso lengths / s)
     sp = np.zeros(len(idx))
@@ -933,6 +1161,17 @@ def swing_metrics(frames, fps, hand, contact_f=None):
         guess, guess_confidence = "unknown", "low"
         guess_reason = "机位侧向、遮挡或手臂轨迹不够明确，自动分类置信度不足。"
 
+    trophy_win = np.where((t >= -0.80) & (t <= -0.15))[0]
+    trophy_vals = []
+    for k in trophy_win:
+        pk = P[k]
+        if pk[D["owr"], 2] < 0.25:
+            continue
+        k_msh = (pk[11, :2] + pk[12, :2]) / 2.0
+        k_mhip = (pk[23, :2] + pk[24, :2]) / 2.0
+        trophy_vals.append(float((k_mhip[1] - pk[D["owr"], 1]) / max(k_mhip[1] - k_msh[1], 1.0)))
+    trophy_prep_h = max(trophy_vals) if trophy_vals else None
+
     m = {
         "elbow_angle_contact": r1(elbow(c)),
         "elbow_angle_backswing": r1(elbow(b)),
@@ -943,6 +1182,7 @@ def swing_metrics(frames, fps, hand, contact_f=None):
         "hip_shoulder_separation_max": r1(max(sep(k) for k in prep)),
         "shoulder_rotation_range": r1(abs(((azimuth(fin, 12, 11) - azimuth(b, 12, 11)) + 180) % 360 - 180)),
         "contact_height": r1((mhip[1] - p[D["wr"], 1]) / max(mhip[1] - msh[1], 1.0), 2),
+        "trophy_prep_height": r1(trophy_prep_h, 2),
         "contact_side_reach": r1(float(side_proj[c]), 2),
         "contact_body_distance": r1(float(math.hypot(
             float(Wd[c, D["wr"], 0] - (Wd[c, 11, 0] + Wd[c, 12, 0]) / 2),
@@ -1119,24 +1359,33 @@ def main():
     args.roi = [float(v) for v in args.roi.split(",")] if args.roi else None
     os.makedirs(args.out, exist_ok=True)
 
-    # the pose library prints many harmless startup lines on stderr: hide them while it loads
-    sys.stderr.flush()
-    saved, devnull = os.dup(2), os.open(os.devnull, os.O_WRONLY)
-    os.dup2(devnull, 2)
-    try:
-        backend = PoseBackend(delegate=args.delegate)
-        if backend.kind:
-            backend.detect(np.zeros((64, 64, 3), np.uint8))
-    finally:
-        os.dup2(saved, 2)
-        os.close(saved)
-        os.close(devnull)
+    # Kick off FFmpeg audio onset extraction in parallel while pose model loads and scans
+    audio_box = {"onsets": []}
+
+    def _extract_audio():
+        audio_box["onsets"] = audio_onsets(args.video)
+
+    audio_thread = threading.Thread(target=_extract_audio, name="audio-onsets", daemon=True)
+    audio_thread.start()
+
+    # Load a single VIDEO-mode PoseBackend directly (no throwaway IMAGE warmup instance)
     if args.no_pose:
-        backend.close()
-        backend.kind, backend.error = None, "disabled with --no-pose"
+        backend = PoseBackend.__new__(PoseBackend)
+        backend.kind, backend._impl, backend.delegate, backend.running_mode = None, None, "cpu", "video"
+        backend.num_poses, backend._last_ts_ms, backend.error = 1, -1, "disabled with --no-pose"
+    else:
+        sys.stderr.flush()
+        saved, devnull = os.dup(2), os.open(os.devnull, os.O_WRONLY)
+        os.dup2(devnull, 2)
+        try:
+            backend = PoseBackend(running_mode="video", delegate=args.delegate, num_poses=3)
+        finally:
+            os.dup2(saved, 2)
+            os.close(saved)
+            os.close(devnull)
     mode = "pose" if backend.kind else "motion-only"
     if backend.kind:
-        print("      pose delegate: %s (VIDEO tracking enabled)" % getattr(backend, "delegate", "cpu"), flush=True)
+        print("      pose delegate: %s (VIDEO tracking + multi-person lock enabled)" % getattr(backend, "delegate", "cpu"), flush=True)
     if not backend.kind:
         print("NOTE: pose model unavailable (%s). Running motion-only fallback." % backend.error)
     t0 = time.time()
@@ -1157,9 +1406,12 @@ def main():
             np.savez_compressed(cache, key=key, fps=fps, stride=stride, size=np.array(size), f=np.array([r["f"] for r in recs]),
                                 ok=np.array([r["pose"] is not None for r in recs]),
                                 pose=np.stack([r["pose"] if r["pose"] is not None else np.zeros((33, 3), np.float32) for r in recs]))
+    # Release scan backend before detail_pass creates its pooled trackers (keeps backend.kind intact)
+    backend.close()
     if not recs:
         sys.exit("ERROR: no frames decoded")
-    onsets = audio_onsets(args.video)
+    audio_thread.join(timeout=310)
+    onsets = audio_box["onsets"]
     print("      audio: %s" % ("%d sharp sounds found" % len(onsets) if onsets else "not available (contact timing from hand speed only)"))
     if args.at:
         hand = args.hand if args.hand != "auto" else "right"
@@ -1184,12 +1436,8 @@ def main():
     _write_live_json(live_dir, {"stage": "detect", "progress": 0.78, "swings_found": len(swings),
                                  "detection_rate": round(detected or 0, 2), "hand": hand})
     detailed = pick_detailed(swings, args.max_swings)
-    print("[2/3] detailed pose on %d swings..." % len(detailed), flush=True)
-    _write_live_json(live_dir, {"stage": "detail", "progress": 0.84, "swings_found": len(swings),
-                                 "detailed_planned": len(detailed), "detection_rate": round(detected or 0, 2), "hand": hand})
-    jobs = detail_pass(args.video, backend, args, fps, swings, detailed, recs, stride, size, args.out)
-    print("[3/3] writing filmstrips + metrics...", flush=True)
-    _write_live_json(live_dir, {"stage": "metrics", "progress": 0.94, "swings_found": len(swings),
+    print("[2/3] streaming detailed pose + filmstrips on %d swings..." % len(detailed), flush=True)
+    _write_live_json(live_dir, {"stage": "detail", "progress": 0.80, "swings_found": len(swings),
                                  "detailed_planned": len(detailed), "detection_rate": round(detected or 0, 2), "hand": hand})
     import glob
     import shutil
@@ -1197,16 +1445,33 @@ def main():
         os.remove(old)
     shutil.rmtree(os.path.join(args.out, "swings"), ignore_errors=True)
     swings_out, thumbs = [], []
-    for sid in detailed:
-        job = jobs[sid]
+    done_count = [0]
+
+    def _on_swing_done(sid, job):
         if len(job["frames"]) < 6:
-            continue
+            return
         cf = swings[sid]["f"] if swings[sid].get("sound") else None
         info = swing_metrics(job["frames"], fps, hand, cf) if backend.kind else None
         rec, cimg = write_swing(args.out, sid, job, info, fps, hand, args.strip_height,
                                 stroke_hint=args.stroke_hint)
         swings_out.append(rec)
-        thumbs.append((sid, rec["time_s"], rec["guess"], cimg))
+        thumbs.append((sid, rec["time_s"], rec["guess"], cimg.copy()))
+        done_count[0] += 1
+        frac = done_count[0] / max(len(detailed), 1)
+        _write_live_json(live_dir, {
+            "stage": "detail", "progress": round(0.80 + 0.14 * frac, 3),
+            "swings_found": len(swings), "detailed_planned": len(detailed),
+            "detailed": done_count[0], "detection_rate": round(detected or 0, 2), "hand": hand,
+        })
+
+    detail_pass(args.video, backend, args, fps, swings, detailed, recs, stride, size, args.out,
+                on_swing_done=_on_swing_done)
+    swings_out.sort(key=lambda r: r["id"])
+    thumbs.sort(key=lambda t_row: t_row[0])
+    print("[3/3] writing overview + analysis.json...", flush=True)
+    _write_live_json(live_dir, {"stage": "metrics", "progress": 0.95, "swings_found": len(swings),
+                                 "detailed_planned": len(detailed), "detailed": len(swings_out),
+                                 "detection_rate": round(detected or 0, 2), "hand": hand})
     overview(args.out, thumbs)
     dur = recs[-1]["f"] / fps
     times = [s["f"] / fps for s in swings]

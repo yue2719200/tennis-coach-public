@@ -38,9 +38,10 @@ bundle/python.exe -B -X utf8 tests/verify_power_chain.py
 bundle/python.exe -B -X utf8 tests/verify_gpt_coach.py
 bundle/python.exe -B -X utf8 tests/verify_classification.py
 bundle/python.exe -B -X utf8 tests/verify_v090.py
+bundle/python.exe -B -X utf8 tests/verify_v100.py
 ```
 
-预期自检会打印版本 `0.9.0`、FFmpeg、OpenCV 与 Python 版本。洞察聚合、云端队列/步法/AI 教练接口、动力链时序/单条删除、GPT 分析包/JSON 导入/个人档案、动作分类与编辑重算、以及 v0.9.0 综合回归测试应全部通过。测试在临时目录中构造合成视频、姿态和占位模型，不需要个人视频或真实 AI 密钥。
+预期自检会打印版本 `1.0.0`、FFmpeg、OpenCV 与 Python 版本。洞察聚合、云端队列/步法/AI 教练接口、动力链时序/单条删除、GPT 分析包/JSON 导入/个人档案、动作分类与编辑重算、v0.9.0 及 v1.0.0 综合回归测试应全部通过。测试在临时目录中构造合成视频、姿态和占位模型，不需要个人视频或真实 AI 密钥。
 
 ## 打包
 
@@ -54,7 +55,7 @@ bundle/python.exe -B -X utf8 build_release.py
 
 ```powershell
 New-Item -ItemType Directory -Force outputs | Out-Null
-& 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe' /nologo /codepage:65001 /platform:x64 /optimize+ /r:System.IO.Compression.dll /r:System.Windows.Forms.dll /r:System.Web.Extensions.dll /resource:payload.zip,payload /out:outputs\TennisCoach-Setup-0.9.0-x64.exe Install.cs
+& 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe' /nologo /codepage:65001 /platform:x64 /optimize+ /r:System.IO.Compression.dll /r:System.Windows.Forms.dll /r:System.Web.Extensions.dll /resource:payload.zip,payload /out:outputs\TennisCoach-Setup-1.0.0-x64.exe Install.cs
 ```
 
 `payload.zip`、`outputs/` 和运行时目录都被 `.gitignore` 排除。

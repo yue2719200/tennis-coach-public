@@ -135,9 +135,9 @@ export async function openSingleSetup(data, file) {
   $("#uploadSection").classList.add("hidden");
   $("#batchPanel").classList.add("hidden");
   $("#setupPanel").classList.remove("hidden");
-  $("#trainingDate").value = fileDate(file);
-  $("#sceneSelect").value = "";
-  $("#strokeSelect").value = "auto";
+  $("#trainingDate").value = (file ? fileDate(file) : (data.date || new Date().toISOString().slice(0, 10)));
+  $("#sceneSelect").value = data.scene || "";
+  $("#strokeSelect").value = data.stroke || "auto";
   $("#handSelect").value = "auto";
   $("#startSec").value = "";
   $("#endSec").value = "";
@@ -145,7 +145,8 @@ export async function openSingleSetup(data, file) {
   $("#roiLabel").textContent = "未框选 · 分析全画面";
   $("#roiHint").classList.remove("hidden");
   if ($("#setupVideoMeta")) {
-    $("#setupVideoMeta").textContent = `${data.name || file.name} · ${fmtNum(data.duration_s, 1)} 秒 · ${fmtNum(data.width, 0)}×${fmtNum(data.height, 0)} · ${fileSizeText(data.size || file.size)}`;
+    const zeroTag = data.zero_copy ? " · 零拷贝秒载" : "";
+    $("#setupVideoMeta").textContent = `${data.name || (file && file.name) || "训练视频"} · ${fmtNum(data.duration_s, 1)} 秒 · ${fmtNum(data.width, 0)}×${fmtNum(data.height, 0)} · ${fileSizeText(data.size || (file && file.size))}${zeroTag}`;
   }
   const img = $("#framePreview");
   const canvas = $("#roiCanvas");
@@ -156,6 +157,62 @@ export async function openSingleSetup(data, file) {
   };
   img.src = `${data.frame_url}?t=${Date.now()}`;
   $("#setupPanel").scrollIntoView({ behavior: "smooth", block: "start" });
+}
+
+export async function importPreparedDrafts(drafts) {
+  const list = Array.isArray(drafts) ? drafts.filter((d) => d && d.id) : [];
+  if (!list.length) return;
+  resetDraftUI();
+  hooks.showView("dashboard");
+  if (list.length === 1) {
+    await openSingleSetup(list[0], null);
+    return;
+  }
+  const today = new Date().toISOString().slice(0, 10);
+  const items = list.slice(0, MAX_BATCH_FILES).map((d) => ({
+    draft: d,
+    file: null,
+    name: d.name || "训练视频",
+    size: d.size || 0,
+    date: d.date || today,
+    scene: d.scene || "",
+    stroke: d.stroke || "auto",
+    hand: "auto",
+    start: 0,
+    end: 0,
+    maxSwings: 24,
+    roi: null,
+    status: "pending",
+    sessionId: null,
+    error: null,
+  }));
+  state.batch = { items, activeId: items[0].draft.id, running: false, cancelled: false, results: [] };
+  state.batchRoiDraft = null;
+  $("#uploadProgress").classList.add("hidden");
+  $("#uploadSection").classList.add("hidden");
+  $("#setupPanel").classList.add("hidden");
+  $("#batchPanel").classList.remove("hidden");
+  renderBatchPanel();
+  $("#batchPanel").scrollIntoView({ behavior: "smooth", block: "start" });
+}
+
+export function startPollingExistingJob(jobId, hand = "right", title = "正在重新分析动作（保留球场标定）…") {
+  stopJobPolling();
+  hooks.showView("dashboard");
+  state.draft = null;
+  state.batch = null;
+  state.jobId = jobId;
+  state.jobHand = hand === "auto" ? "right" : hand;
+  state.jobErrors = 0;
+  $("#uploadSection").classList.add("hidden");
+  $("#setupPanel").classList.add("hidden");
+  if ($("#batchPanel")) $("#batchPanel").classList.add("hidden");
+  $("#jobErrorPanel").classList.add("hidden");
+  $("#analysisPanel").classList.remove("hidden");
+  if ($("#liveTitle")) $("#liveTitle").textContent = title;
+  resetLiveUI();
+  $("#analysisPanel").scrollIntoView({ behavior: "smooth", block: "start" });
+  pollJob(jobId);
 }
 
 export async function handleFile(file) {
